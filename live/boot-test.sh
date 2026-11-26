@@ -13,7 +13,9 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST_DIR="$SCRIPT_DIR/../dist"
-TIMEOUT_S="${LINGOS_BOOT_TIMEOUT:-20}"
+# 60s: GRUB's 8s menu + loading the ~27MB desktop kernel (it bundles
+# LingStationX and its projects) from the emulated CD takes >20s now.
+TIMEOUT_S="${LINGOS_BOOT_TIMEOUT:-60}"
 X86_64_DISK="$DIST_DIR/lingos-test-disk.img"
 
 # A real disk on its own explicit primary-IDE slot, same reasoning as
@@ -141,6 +143,16 @@ boot_and_capture_navigated() {
             sleep 1
         done
         echo "sendkey ret" >&"$mon_fd"
+        # ENTER_AFTER="<serial text>": once the guest prints it, press Enter
+        # once more (the Live desktop waits in its locale picker for a key).
+        if [ -n "${ENTER_AFTER:-}" ]; then
+            for _ in $(seq 1 "$TIMEOUT_S"); do
+                grep -qF "$ENTER_AFTER" "$tmp_log" 2>/dev/null && break
+                sleep 1
+            done
+            sleep 5 # let the picker draw and start polling the keyboard
+            echo "sendkey ret" >&"$mon_fd"
+        fi
         exec 9<&- 9>&- 2>/dev/null || true
     else
         echo "WARN [$name]: never connected to the QEMU monitor -- menu navigation skipped, GRUB's own default will auto-boot instead" >&2
@@ -161,11 +173,16 @@ if [ -f "$DIST_DIR/lingos-x86_64.iso" ]; then
     # earlier run (it then carries a real bootable MBR), and SeaBIOS
     # prefers the disk -- without this the "ISO" tests silently boot the
     # installed system's login greeter instead.
-    log="$(boot_and_capture x86_64-live qemu-system-x86_64 \
+    # 2G: the desktop kernel ELF (bundled apps + assets) is ~146 MB now --
+    # at 256M GRUB can't load it and the serial log stays empty.
+    # Navigated with 0 downs (Enter at GRUB = Live), then Enter again after
+    # "audio:" -- the last line before the Live boot's locale picker, which
+    # otherwise waits for a key forever and never reaches the wm marker.
+    log="$(ENTER_AFTER="audio:" boot_and_capture_navigated x86_64-live 0 qemu-system-x86_64 \
         -boot d \
         -cdrom "$DIST_DIR/lingos-x86_64.iso" \
         -drive file="$X86_64_DISK",format=raw,if=ide,index=0 \
-        -m 256M -display none)"
+        -m 2G -display none)"
     check_markers x86_64-live "$log" "${EXPECT_X86_64_LIVE[@]}"
 
     # 3 "down"s from the GRUB default (Live) reaches Rescue -- see grub.cfg

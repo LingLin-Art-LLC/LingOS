@@ -1,0 +1,12 @@
+# open-app-at-login.lcron
+# Open LingStationX every time I sign in, with a short greeting.
+#
+# No timer: `at_login yes` runs it right after you sign in (the desktop
+# then opens the app). For apps that should just run in the background,
+# Settings > Startup > "When <you> signs in" does the same without a job.
+
+job "Studio at sign-in"
+    at_login yes
+
+step hello  = notify("Welcome back, {user} -- opening LingStationX")
+step studio = app.open("LingStationX")     # also: "Horizon", "LingDev", "Files", "Terminal" ...

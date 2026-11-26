@@ -1,0 +1,1360 @@
+# Files extras and the Trash app (the kernel side is ling-kernel's fsx.rs + fsx_burn.rs).
+#
+#  * Several Files windows at once ("files", "files2", "files3", "files4"): each window's
+#    folder, selection, history and view live in the store under "<window>:<key>"; the
+#    one being drawn / clicked / typed into is swapped into the plain keys every Files
+#    function reads (files_use), so all of Files works unchanged in each window.
+#  * Drag and drop between windows and onto folders: a plain drag moves on the same drive
+#    and copies to another (as on Windows); Ctrl+drag copies, Shift+drag moves. The ghost
+#    shows a "+" (copy) or an arrow (move). Moves inside a drive are renames (instant);
+#    anything else goes through the background copy job (copyjob.rs). A rubber band
+#    selects from empty space; Ctrl / Shift click as before.
+#  * Delete moves to the Trash of the item's own drive; Shift+Delete deletes permanently
+#    after a confirmation. Right-click > Properties (or Alt+Enter) shows what the file
+#    system records; a folder's or a selection's size is counted in the background.
+#  * The Trash app: what is in every drive's trash, Restore (to where it was, "name (2)"
+#    when that name is taken), Delete, and "Burn all trash" (the fire animation); plus a
+#    Disk tools tab: each drive's use, a fragmentation analysis, Clean up, Optimize.
+
+bind TR_W = 820.0
+bind TR_H = 560.0
+bind TR_ROW = 22.0
+bind TR_F = 7.0
+bind PR_W = 580.0
+bind C_FIRE = 15225898.0       # 232,84,42
+bind C_EMBER = 16757575.0      # 255,179,71
+
+# ── several Files windows ───────────────────────────────────────────────────
+bind FILES_WINS = ["files", "files2", "files3", "files4"]
+bind FILES_IKEYS = ["fdir", "fsel", "fscroll", "fmsg", "fmode", "fvmenu", "fhist", "fhist_i", "fmulti", "fanchor", "fcache", "fcache_key", "fcache_t", "fpv_path", "fpv_lines", "fexps", "fprompt", "fprompt_pre", "faddr", "faddr_pre", "fctx", "fctx_i", "fctx_x", "fctx_y", "fclick_t", "fthumbs", "fview"]
+
+fn is_fwin(n) {
+    return n == "files" || n == "files2" || n == "files3" || n == "files4"
+}
+
+# the Files window whose state is in the plain keys now
+fn fwin() {
+    return st_get("fcur", "files")
+}
+
+# Make `name` the current Files window: the current one's keys are put away under
+# "<window>:<key>", `name`'s come back (a key it never had stays unset).
+fn files_use(name) {
+    bind cur = st_get("fcur", "files")
+    if name == cur || !is_fwin(name) { return 0.0 }
+    bind i = 0.0
+    while i < len(FILES_IKEYS) {
+        bind k = list_get(FILES_IKEYS, i)
+        if st_has(k) > 0.5 { st_set(cur + ":" + k, st_get(k, 0.0)) } else { st_del(cur + ":" + k) }
+        if st_has(name + ":" + k) > 0.5 { st_set(k, st_get(name + ":" + k, 0.0)) } else { st_del(k) }
+        bind i = i + 1.0
+    }
+    st_set("fcur", name)
+    return 0.0
+}
+
+fn files_focused() {
+    bind foc = st_get("focus", "")
+    return is_fwin(foc) && win_open(foc)
+}
+
+# every Files window lists its folder afresh (something changed on the disk)
+fn files_dirty_all() {
+    bind i = 0.0
+    while i < len(FILES_WINS) {
+        st_set(list_get(FILES_WINS, i) + ":fcache_t", 0.0 - 99.0)
+        bind i = i + 1.0
+    }
+    files_dirty()
+    return 0.0
+}
+
+fn files_title(name) {
+    bind d = sel(name == fwin(), st_get("fdir", home_dir()), st_get(name + ":fdir", home_dir()))
+    if d == "recent" { return "Files - Recent" }
+    if d == "" { return "Files - /" }
+    if d == home_dir() { return "Files - Home" }
+    return "Files - " + fs_basename(d)
+}
+
+fn files_rect_of(name) {
+    return [st_get(name + "_x", 0.0), st_get(name + "_y", 0.0), st_get(name + "_w", FILES_W0), st_get(name + "_h", FILES_H0)]
+}
+
+# Files from the Applications menu / the dock / Ctrl+N: a new window while there is a
+# free one (four at most), opened on `dir` ("" = the home folder), cascaded from the top one.
+fn files_open_new(w, h, dir) {
+    bind pick = ""
+    bind top = ""
+    bind z = zorder()
+    bind k = 0.0
+    while k < len(z) {
+        if is_fwin(list_get(z, k)) { bind top = list_get(z, k) }
+        bind k = k + 1.0
+    }
+    bind k = 0.0
+    while k < len(FILES_WINS) {
+        bind n = list_get(FILES_WINS, k)
+        if pick == "" && !win_open(n) { bind pick = n }
+        bind k = k + 1.0
+    }
+    if pick == "" {
+        if top != "" { win_raise(top) }
+        return 0.0
+    }
+    bind view = st_get("fview", "list")
+    files_use(pick)
+    st_set("fview", view)
+    st_set("fmulti", "")
+    st_set("fexps", "")
+    st_set("fctx", 0.0)
+    files_open_win(w, h)
+    if top != "" {
+        st_set(pick + "_w", st_get(top + "_w", FILES_W0))
+        st_set(pick + "_h", st_get(top + "_h", FILES_H0))
+        st_set(pick + "_x", min(st_get(top + "_x", 0.0) + 36.0, w - 200.0))
+        st_set(pick + "_y", min(st_get(top + "_y", 0.0) + 30.0, h - 200.0))
+        st_set(pick + "_max", 0.0)
+        st_set(pick + "_snap", 0.0)
+    }
+    if dir != "" && dir != home_dir() {
+        st_set("fhist", [dir])
+        st_set("fhist_i", 0.0)
+        files_show(dir)
+    }
+    return 0.0
+}
+
+fn files_close_all() {
+    bind k = 0.0
+    while k < len(FILES_WINS) {
+        st_set(list_get(FILES_WINS, k), 0.0)
+        bind k = k + 1.0
+    }
+    return 0.0
+}
+
+# ── drag and drop ───────────────────────────────────────────────────────────
+fn files_drag_begin(mx, my) {
+    st_set("fdrag", 1.0)
+    st_set("fdrag_on", 0.0)
+    st_set("fdrag_x", mx)
+    st_set("fdrag_y", my)
+    st_set("fdrag_win", fwin())
+    return 0.0
+}
+
+fn files_all_in(paths, dir) {
+    bind i = 0.0
+    while i < len(paths) {
+        if files_parent(list_get(paths, i)) != dir { return false }
+        bind i = i + 1.0
+    }
+    return true
+}
+
+# Where a drop at (mx, my) puts the dragged things ("" = nowhere), in whichever Files
+# window is under the pointer: a folder row that isn't being dragged, the Up button
+# (the folder above), or the window's own folder (its empty space, a file row).
+fn files_drop_target(mx, my) {
+    bind tw = win_at(mx, my)
+    if !is_fwin(tw) { return "" }
+    bind keep = fwin()
+    files_use(tw)
+    bind out = files_drop_here(mx, my)
+    files_use(keep)
+    return out
+}
+
+fn files_drop_here(mx, my) {
+    bind dir = st_get("fdir", home_dir())
+    bind x = st_get(fwin() + "_x", 0.0)
+    bind y = st_get(fwin() + "_y", 0.0)
+    if !inside(mx, my, x, y + TB, files_w(), files_h() - TB) { return "" }
+    bind paths = st_get("fdrag_paths", [])
+    bind ty = y + TB + 8.0
+    if inside(mx, my, x + files_nav_x(2.0), ty, 30.0, 26.0) {
+        if dir == "" || dir == "recent" { return "" }
+        bind up = files_parent(dir)
+        if files_all_in(paths, up) { return "" }
+        return up
+    }
+    bind i = files_row_at(mx, my)
+    if i >= 0.0 {
+        bind items = files_items()
+        if list_get(items, i * 3.0 + 1.0) > 0.5 {
+            bind dst = files_join(dir, list_get(items, i * 3.0))
+            if list_has(paths, dst) || files_all_in(paths, dst) { return "" }
+            return dst
+        }
+    }
+    if dir == "recent" || files_all_in(paths, dir) { return "" }
+    return dir
+}
+
+# the drive of the drop target, worked out once per target
+fn files_target_drive(dst) {
+    if dst != st_get("fdrag_tgt", "") {
+        st_set("fdrag_tgt", dst)
+        st_set("fdrag_tgt_drv", fsx_drive(dst))
+    }
+    return st_get("fdrag_tgt_drv", "")
+}
+
+# Ctrl copies, Shift moves; otherwise the same drive moves, another drive copies.
+fn files_drop_copies(dst) {
+    if key_down("ctrl") { return true }
+    if key_down("shift") { return false }
+    bind dd = files_target_drive(dst)
+    bind drv = st_get("fdrag_drv", [])
+    bind i = 0.0
+    while i < len(drv) {
+        if list_get(drv, i) != dd { return true }
+        bind i = i + 1.0
+    }
+    return false
+}
+
+# every frame while a press that started on a row is held / let go
+fn files_drag_track(mx, my, down) {
+    if down {
+        if st_get("fdrag_on", 0.0) < 0.5 && max(mx - st_get("fdrag_x", mx), st_get("fdrag_x", mx) - mx) + max(my - st_get("fdrag_y", my), st_get("fdrag_y", my) - my) > 6.0 {
+            files_use(st_get("fdrag_win", "files"))
+            bind paths = files_selected_paths()
+            st_set("fdrag_on", 1.0)
+            st_set("fdrag_paths", paths)
+            st_set("fdrag_tgt", "\n")
+            bind drv = []
+            bind i = 0.0
+            while i < len(paths) {
+                bind drv = list_push(drv, fsx_drive(list_get(paths, i)))
+                bind i = i + 1.0
+            }
+            st_set("fdrag_drv", drv)
+        }
+        return 0.0
+    }
+    files_use(st_get("fdrag_win", "files"))
+    st_set("fdrag", 0.0)
+    if st_get("fdrag_on", 0.0) < 0.5 {
+        # a plain click inside a multi-selection (no drag): just that row stays chosen
+        files_sel_clear()
+        return 0.0
+    }
+    st_set("fdrag_on", 0.0)
+    bind dst = files_drop_target(mx, my)
+    bind tw = win_at(mx, my)
+    if dst == "" {
+        if is_fwin(tw) { st_set("fmsg", "drop onto a folder or another Files window (Ctrl: copy, Shift: move)") }
+        return 0.0
+    }
+    bind as_copy = files_drop_copies(dst)
+    bind paths = st_get("fdrag_paths", [])
+    files_sel_clear()
+    files_use(tw)
+    files_drop_into(paths, dst, as_copy)
+    return 0.0
+}
+
+# Move or copy `paths` into the folder `dst` (the background copy job; a move inside one
+# drive is a rename and done at once).
+fn files_drop_into(paths, dst, as_copy) {
+    bind done = 0.0
+    bind failed = ""
+    bind k = 0.0
+    while k < len(paths) {
+        bind src = list_get(paths, k)
+        bind same = files_parent(src) == dst
+        if src != dst && !str_starts_with(dst + "/", src + "/") && !(same && !as_copy) {
+            bind target = files_join(dst, fs_basename(src))
+            if file_exists(target) || same { bind target = fs_unique_path(target) }
+            if fs_copy_start(src, target, sel(as_copy, 0.0, 1.0)) > 0.5 { bind done = done + 1.0 } else { bind failed = fs_basename(src) }
+        }
+        bind k = k + 1.0
+    }
+    files_dirty_all()
+    bind where = sel(dst == "", "/", fs_basename(dst))
+    if failed != "" {
+        st_set("fmsg", "could not " + sel(as_copy, "copy ", "move ") + failed + " to " + where + " (read-only?)")
+        fsx_sound("error")
+    } else if done > 0.5 {
+        st_set("fmsg", sel(as_copy, "copying ", "moving ") + sel(done == 1.0, fs_basename(list_get(paths, 0.0)), num_str(done) + " items") + " to " + where)
+        fsx_sound("drop")
+    }
+    return 0.0
+}
+
+# kept for anything that still calls it: a move
+fn files_move_into(paths, dst) {
+    return files_drop_into(paths, dst, false)
+}
+
+# The dragged things under the pointer: a "+" badge when they will be copied, an arrow
+# when moved, and where to.
+fn files_drag_ghost(mx, my) {
+    bind paths = st_get("fdrag_paths", [])
+    if len(paths) < 0.5 { return 0.0 }
+    bind dst = files_drop_target(mx, my)
+    bind as_copy = dst != "" && files_drop_copies(dst)
+    bind label = files_count_words(paths)
+    bind gw = min(280.0, len(label) * 8.0 + 52.0)
+    px_rrect(mx + 14.0, my + 10.0, gw, 28.0, 7.0, C_PANEL, 0.92)
+    px_rrect_outline(mx + 14.0, my + 10.0, gw, 28.0, 7.0, sel(dst == "", C_BORDER, accent()))
+    os_file_icon(mx + 20.0, my + 13.0, fs_basename(list_get(paths, 0.0)), fs_is_dir(list_get(paths, 0.0)) > 0.5)
+    if len(paths) > 1.5 {
+        # a stack: a second card behind the first
+        px_rrect_outline(mx + 17.0, my + 7.0, gw, 28.0, 7.0, C_BORDER)
+    }
+    t8(mx + 46.0, my + 20.0, C_TEXT, str_slice(label, 0.0, 28.0))
+    if dst != "" {
+        # the badge on the icon's corner
+        bind bx = mx + 36.0
+        bind by = my + 30.0
+        px_disc(bx, by, 8.0, sel(as_copy, C_GOOD, accent()))
+        px_ring(bx, by, 8.0, C_PANEL)
+        if as_copy {
+            px_rect(bx - 4.0, by - 1.0, 9.0, 2.0, C_STRONG)
+            px_rect(bx - 1.0, by - 4.0, 2.0, 9.0, C_STRONG)
+        } else {
+            px_rect(bx - 4.0, by - 1.0, 7.0, 2.0, C_STRONG)
+            px_rect(bx + 1.0, by - 3.0, 2.0, 2.0, C_STRONG)
+            px_rect(bx + 1.0, by + 1.0, 2.0, 2.0, C_STRONG)
+            px_rect(bx + 3.0, by - 1.0, 2.0, 2.0, C_STRONG)
+        }
+        bind tip = sel(as_copy, "Copy to ", "Move to ") + sel(dst == "", "/", fs_basename(dst))
+        px_rrect(mx + 14.0, my + 42.0, len(tip) * 8.0 + 12.0, 18.0, 5.0, sel(as_copy, C_GOOD, accent()), 0.92)
+        t8(mx + 20.0, my + 47.0, C_PANEL, tip)
+    }
+    return 0.0
+}
+
+# ── rubber-band selection (a press on empty space, then drag) ──────────────
+fn files_band_begin(mx, my) {
+    st_set("fband", 1.0)
+    st_set("fband_x", mx)
+    st_set("fband_y", my)
+    st_set("fband_win", fwin())
+    st_set("fband_base", sel(key_down("ctrl"), st_get("fmulti", ""), ""))
+    return 0.0
+}
+
+# item i's box on screen ([] when it is scrolled out of view)
+fn files_item_rect(i) {
+    bind x = st_get(fwin() + "_x", 0.0)
+    bind y = st_get(fwin() + "_y", 0.0)
+    bind cx = x + 16.0
+    bind cy = y + TB + 14.0
+    bind sc = st_get("fscroll", 0.0)
+    if files_grid() {
+        bind cols = files_cols()
+        bind r = floor(i / cols) - sc
+        bind c = i - floor(i / cols) * cols
+        if r < 0.0 || r >= files_rows() { return [] }
+        return [cx - 4.0 + c * files_cell_w(), cy + 32.0 + r * files_cell_h(), files_cell_w() - 4.0, files_cell_h() - 4.0]
+    }
+    bind r = i - sc
+    if r < 0.0 || r >= files_rows() { return [] }
+    return [cx - 4.0, files_row_top(cy) + r * ROW_H - 4.0, files_list_w(), ROW_H - 4.0]
+}
+
+fn files_band_track(mx, my, down) {
+    files_use(st_get("fband_win", "files"))
+    if !down {
+        st_set("fband", 0.0)
+        if st_get("fmulti", "") == "\n" { st_set("fmulti", "") }
+        return 0.0
+    }
+    bind x0 = min(mx, st_get("fband_x", mx))
+    bind y0 = min(my, st_get("fband_y", my))
+    bind x1 = max(mx, st_get("fband_x", mx))
+    bind y1 = max(my, st_get("fband_y", my))
+    if x1 - x0 + y1 - y0 < 5.0 { return 0.0 }
+    bind items = files_items()
+    bind base = st_get("fband_base", "")
+    bind m = sel(base == "", "\n", base)
+    bind first = 0.0 - 1.0
+    bind i = 0.0
+    while i * 3.0 < len(items) {
+        bind r = files_item_rect(i)
+        if len(r) > 3.5 {
+            bind rx = list_get(r, 0.0)
+            bind ry = list_get(r, 1.0)
+            if rx < x1 && rx + list_get(r, 2.0) > x0 && ry < y1 && ry + list_get(r, 3.0) > y0 {
+                bind nm = list_get(items, i * 3.0)
+                if str_find(m, "\n" + nm + "\n") < 0.0 { bind m = m + nm + "\n" }
+                if first < 0.0 { bind first = i }
+            }
+        }
+        bind i = i + 1.0
+    }
+    st_set("fmulti", m)
+    if first >= 0.0 { st_set("fsel", first) }
+    return 0.0
+}
+
+fn files_band_draw() {
+    if st_get("fband", 0.0) < 0.5 || st_get("fband_win", "") != fwin() { return 0.0 }
+    bind mx = mouse_x()
+    bind my = mouse_y()
+    bind x0 = min(mx, st_get("fband_x", mx))
+    bind y0 = min(my, st_get("fband_y", my))
+    bind bw = max(mx, st_get("fband_x", mx)) - x0
+    bind bh = max(my, st_get("fband_y", my)) - y0
+    if bw + bh < 5.0 { return 0.0 }
+    px_rect(x0, y0, bw, bh, accent(), 0.18)
+    px_outline(x0, y0, bw, bh, accent())
+    return 0.0
+}
+
+# ── Delete: to the Trash; Shift+Delete: gone for good (after a question) ───
+fn files_trash_sel() {
+    bind paths = files_selected_paths()
+    if len(paths) < 0.5 { return 0.0 }
+    if st_get("fdir", "") == "recent" {
+        st_set("fmsg", "Recent only lists files -- delete them in their own folder")
+        return 0.0
+    }
+    bind n = 0.0
+    bind err = ""
+    bind k = 0.0
+    while k < len(paths) {
+        bind e = fsx_trash(list_get(paths, k))
+        if e == "" { bind n = n + 1.0 } else { bind err = e }
+        bind k = k + 1.0
+    }
+    files_sel_clear()
+    files_dirty_all()
+    bind ni = len(files_items()) / 3.0
+    st_set("fsel", min(st_get("fsel", 0.0), max(ni - 1.0, 0.0)))
+    trash_dirty()
+    if err != "" {
+        st_set("fmsg", sel(n > 0.5, "moved " + num_str(n) + " to the Trash; ", "") + err)
+        fsx_sound("error")
+    } else {
+        st_set("fmsg", "moved " + files_count_words(paths) + " to the Trash   (the Trash app puts it back)")
+        fsx_sound("trash")
+    }
+    return 0.0
+}
+
+fn files_purge_ask() {
+    if len(files_selected_paths()) < 0.5 { return 0.0 }
+    st_set("fmode", "delete")
+    st_set("fmsg", "")
+    return 0.0
+}
+
+# y in the Shift+Delete question
+fn files_purge_now() {
+    bind paths = files_selected_paths()
+    bind n = 0.0
+    bind k = 0.0
+    while k < len(paths) {
+        if fsx_purge(list_get(paths, k)) > 0.5 { bind n = n + 1.0 }
+        bind k = k + 1.0
+    }
+    files_sel_clear()
+    st_set("fpurge_on", 1.0)
+    st_set("fpurge_win", fwin())
+    st_set("fmsg", sel(n > 0.5, "deleting " + files_count_words(paths) + " permanently...", "these can't be deleted (a drive's top folder, the home folder, or built into the image)"))
+    if n > 0.5 { fsx_sound("delete") }
+    return 0.0
+}
+
+# ── Properties ──────────────────────────────────────────────────────────────
+fn props_open(paths) {
+    if len(paths) < 0.5 { return 0.0 }
+    fsx_tz(st_get("tz", 0.0))
+    bind one = len(paths) < 1.5
+    bind p0 = list_get(paths, 0.0)
+    bind rows = sel(one, fsx_info(p0), fsx_info_many(paths))
+    st_set("props_win", 1.0)
+    st_set("pr_paths", paths)
+    st_set("pr_rows", rows)
+    st_set("pr_isdir", sel(one && fs_is_dir(p0) < 0.5, 0.0, 1.0))
+    st_set("pr_title", sel(one, "Properties: " + sel(fs_basename(p0) == "", "/", fs_basename(p0)), "Properties: " + num_str(len(paths)) + " items"))
+    # a folder or a selection: count what is in it, in the background
+    if !one || fs_is_dir(p0) > 0.5 { st_set("pr_gen", fsx_du_start(paths)) } else { st_set("pr_gen", 0.0 - 1.0) }
+    bind fx = st_get(fwin() + "_x", 100.0)
+    bind fy = st_get(fwin() + "_y", 80.0)
+    st_set("props_x", max(4.0, min(fx + 60.0, get_width() - PR_W - 4.0)))
+    st_set("props_y", max(TOP_H + 4.0, min(fy + 40.0, get_height() - props_h() - 60.0)))
+    win_raise("props")
+    return 0.0
+}
+
+fn props_du_rows() { return sel(st_get("pr_gen", 0.0 - 1.0) >= 0.0, 3.0, 0.0) }
+
+fn props_h() {
+    return TB + 92.0 + (len(st_get("pr_rows", [])) / 2.0 + props_du_rows()) * 20.0 + 48.0
+}
+
+fn props_val(v, maxc) {
+    if len(v) <= maxc { return v }
+    return str_slice(v, 0.0, maxc - 3.0) + "..."
+}
+
+fn props_window(mx, my) {
+    bind x = st_get("props_x", 0.0)
+    bind y = st_get("props_y", 0.0)
+    bind ph = props_h()
+    window_frame(x, y, PR_W, ph, st_get("pr_title", "Properties"), st_get("focus", "") == "props")
+    bind sw = floor((PR_W - 24.0) / 7.0)
+    bind kk = 0.0
+    while kk < 7.0 {
+        px_rect(x + 12.0 + kk * sw, y + TB + 2.0, sw - 1.0, 2.0, list_get(ACCENTS, kk))
+        bind kk = kk + 1.0
+    }
+    bind paths = st_get("pr_paths", [])
+    bind rows = st_get("pr_rows", [])
+    bind cx = x + 18.0
+    bind cy = y + TB + 16.0
+    bind p0 = list_get(paths, 0.0)
+    os_file_icon(cx, cy, fs_basename(p0), st_get("pr_isdir", 0.0) > 0.5, 2.0)
+    if len(paths) > 1.5 { os_file_icon(cx + 6.0, cy + 4.0, fs_basename(list_get(paths, 1.0)), fs_is_dir(list_get(paths, 1.0)) > 0.5, 2.0) }
+    bind head = sel(len(paths) > 1.5, num_str(len(paths)) + " items", sel(fs_basename(p0) == "", "/", fs_basename(p0)))
+    px_text8(cx + 52.0, cy + 6.0, C_STRONG, props_val(head, 30.0), 2.0)
+    t8(cx + 52.0, cy + 30.0, C_DIM, props_val(sel(len(paths) > 1.5, files_count_words(paths), p0), 58.0))
+    px_rect(cx, cy + 50.0, PR_W - 36.0, 1.0, C_BORDER)
+    bind ry = cy + 62.0
+    bind maxc = floor((PR_W - 170.0) / 8.0)
+    bind i = 0.0
+    while i * 2.0 < len(rows) {
+        bind k = list_get(rows, i * 2.0)
+        bind v = list_get(rows, i * 2.0 + 1.0)
+        t8(cx, ry, C_DIM, k)
+        t8(cx + 128.0, ry, C_TEXT, props_val(v, maxc))
+        bind ry = ry + 20.0
+        # the counted sizes come right after Location
+        if k == "Location" && props_du_rows() > 0.5 {
+            bind du = fsx_du()
+            bind ok = len(du) > 5.5 && list_get(du, 5.0) == st_get("pr_gen", 0.0 - 1.0)
+            bind busy = !ok || list_get(du, 0.0) < 1.5
+            bind tail = sel(busy, "   counting...", "")
+            if ok {
+                bind bytes = list_get(du, 3.0)
+                t8(cx, ry, C_DIM, "Size")
+                t8(cx + 128.0, ry, C_TEXT, fsx_size(bytes) + "  (" + num_str(bytes) + " bytes)" + tail)
+                t8(cx, ry + 20.0, C_DIM, "Size on disk")
+                t8(cx + 128.0, ry + 20.0, C_TEXT, fsx_size(list_get(du, 4.0)) + tail)
+                t8(cx, ry + 40.0, C_DIM, "Contains")
+                t8(cx + 128.0, ry + 40.0, C_TEXT, num_str(list_get(du, 1.0)) + " files, " + num_str(list_get(du, 2.0)) + " folders" + tail)
+            } else {
+                t8(cx, ry, C_DIM, "Size")
+                t8(cx + 128.0, ry, C_TEXT, "counting...")
+            }
+            bind ry = ry + 60.0
+        }
+        bind i = i + 1.0
+    }
+    tray_button(x + PR_W - 100.0, y + ph - 36.0, 84.0, "OK", mx, my)
+    return 0.0
+}
+
+fn props_click(mx, my) {
+    bind x = st_get("props_x", 0.0)
+    bind y = st_get("props_y", 0.0)
+    bind ph = props_h()
+    if title_btn_any("props", PR_W, mx, my) { return true }
+    if inside(mx, my, x + PR_W - 100.0, y + ph - 36.0, 84.0, 24.0) { st_set("props_win", 0.0) }
+    return true
+}
+
+# ── the Trash app ───────────────────────────────────────────────────────────
+fn trash_open(w, h) {
+    st_set("trash_win", 1.0)
+    st_set("trash_x", floor((w - TR_W) / 2.0) + 20.0)
+    st_set("trash_y", max(TOP_H + 8.0, floor((h - TR_H) / 2.0) - 30.0))
+    st_set("tr_tab", 0.0)
+    st_set("tr_sel", "")
+    st_set("tr_cur", 0.0)
+    st_set("tr_scroll", 0.0)
+    st_set("tr_msg", "")
+    st_set("tr_ask", "")
+    fsx_tz(st_get("tz", 0.0))
+    trash_refresh()
+    win_raise("trash")
+    return 0.0
+}
+
+fn trash_dirty() {
+    st_set("tr_t", 0.0 - 99.0)
+    return 0.0
+}
+
+# the trashed items (7 fields each: id, name, original path, when, size, is folder, drive)
+fn trash_refresh() {
+    bind items = fsx_trash_list()
+    st_set("tr_items", items)
+    st_set("tr_t", os_uptime())
+    # folders' sizes and the total: counted in the background (again only when the list changed)
+    bind sig = ""
+    bind i = 0.0
+    while i < len(items) {
+        bind sig = sig + list_get(items, i) + "\n"
+        bind i = i + TR_F
+    }
+    if sig != st_get("tr_sig", "\n") {
+        st_set("tr_sig", sig)
+        bind paths = fsx_trash_paths()
+        if len(paths) > 0.5 { st_set("tr_gen", fsx_du_start(paths)) } else { st_set("tr_gen", 0.0 - 1.0) }
+    }
+    return 0.0
+}
+
+fn tr_items() {
+    if st_get("trash_win", 0.0) > 0.5 && os_uptime() - st_get("tr_t", 0.0 - 99.0) > 4.0 && st_get("tr_burn", 0.0) < 0.5 { trash_refresh() }
+    return st_get("tr_items", [])
+}
+
+fn tr_count() { return len(tr_items()) / TR_F }
+
+fn tr_id(i) { return list_get(tr_items(), i * TR_F) }
+
+fn tr_is_sel(i) { return str_find(st_get("tr_sel", ""), "\n" + tr_id(i) + "\n") >= 0.0 }
+
+fn tr_selected() {
+    bind out = []
+    bind n = tr_count()
+    bind i = 0.0
+    while i < n {
+        if tr_is_sel(i) { bind out = list_push(out, tr_id(i)) }
+        bind i = i + 1.0
+    }
+    if len(out) < 0.5 && st_get("tr_cur", 0.0) < n && n > 0.5 { bind out = [tr_id(st_get("tr_cur", 0.0))] }
+    return out
+}
+
+fn tr_rows() { return floor((TR_H - TB - 176.0) / TR_ROW) }
+
+fn tr_total_str() {
+    bind n = tr_count()
+    if n < 0.5 { return "The Trash is empty" }
+    bind du = fsx_du()
+    bind words = num_str(n) + sel(n == 1.0, " item", " items")
+    if len(du) > 5.5 && list_get(du, 5.0) == st_get("tr_gen", 0.0 - 1.0) {
+        return words + " -- " + fsx_size(list_get(du, 3.0)) + " (" + fsx_size(list_get(du, 4.0)) + " on disk)" + sel(list_get(du, 0.0) < 1.5, "  counting...", "")
+    }
+    return words
+}
+
+fn tr_btn(x, y, bw, label, on, mx, my) {
+    bind hot = on && inside(mx, my, x, y, bw, 26.0)
+    px_rrect(x, y, bw, 26.0, 7.0, sel(hot, accent(), C_TITLE))
+    t8(x + floor((bw - len(label) * 8.0) / 2.0), y + 9.0, sel(on, sel(hot, C_PANEL, C_TEXT), cmix(C_DIM, C_TITLE, 0.5)), label)
+    return 0.0
+}
+
+# the flame on the Burn button
+fn tr_flame(fx, fy, s, c1, c2) {
+    px_disc(fx, fy + 5.0 * s, 5.0 * s, c1)
+    px_disc(fx - 1.0 * s, fy + 1.0 * s, 3.5 * s, c1)
+    px_disc(fx + 1.5 * s, fy - 2.0 * s, 2.5 * s, c1)
+    px_disc(fx + 0.5 * s, fy + 5.5 * s, 2.6 * s, c2)
+    return 0.0
+}
+
+fn tr_burn_rect() {
+    bind x = st_get("trash_x", 0.0)
+    bind y = st_get("trash_y", 0.0)
+    return [x + TR_W - 196.0, y + TB + 44.0, 176.0, 26.0]
+}
+
+fn trash_window(mx, my) {
+    bind x = st_get("trash_x", 0.0)
+    bind y = st_get("trash_y", 0.0)
+    bind burning = st_get("tr_burn", 0.0) > 0.5
+    window_frame(x, y, TR_W, TR_H, "Trash", st_get("focus", "") == "trash")
+    bind sw = floor((TR_W - 24.0) / 7.0)
+    bind kk = 0.0
+    while kk < 7.0 {
+        px_rect(x + 12.0 + kk * sw, y + TB + 2.0, sw - 1.0, 2.0, list_get(ACCENTS, kk))
+        bind kk = kk + 1.0
+    }
+    ds_brk(x + 10.0, y + TB + 6.0, TR_W - 20.0, TR_H - TB - 16.0, 10.0, cmix(accent(), C_PANEL, 0.5))
+    bind cx = x + 20.0
+    bind cy = y + TB + 16.0
+    bind tab = st_get("tr_tab", 0.0)
+    pk_chip(cx, cy, 80.0, "Trash", tab < 0.5)
+    pk_chip(cx + 90.0, cy, 112.0, "Disk tools", tab > 0.5)
+    bind muted = fsx_muted()
+    t8(x + TR_W - 140.0, cy, sel(inside(mx, my, x + TR_W - 148.0, cy - 5.0, 132.0, 18.0), C_STRONG, C_DIM), sel(muted, "sounds: off", "sounds: on"))
+    px_disc(x + TR_W - 150.0, cy + 3.0, 4.0, sel(muted, C_BORDER, C_GOOD))
+    if tab < 0.5 { trash_tab(x, y, mx, my) } else { disk_tab(x, y, mx, my) }
+    if st_get("tr_ask", "") != "" { tr_ask_draw(x, y, mx, my) }
+    # the burn: started the frame after the question was answered (this frame's window is the picture)
+    if st_get("tr_burn", 0.0) > 0.5 && st_get("tr_burn", 0.0) < 1.5 {
+        if fsx_burn_start(x, y, TR_W, TR_H) {
+            st_set("tr_burned", tr_count())
+            st_set("tr_burn", 2.0)
+            fsx_trash_empty()
+        } else {
+            st_set("tr_burn", 0.0)
+            fsx_trash_empty()
+            trash_dirty()
+        }
+    } else if st_get("tr_burn", 0.0) > 1.5 {
+        bind ph = fsx_burn_frame()
+        # once the fire is out and the delete is done, the window behind the water is the empty Trash
+        if ph > 1.5 && st_get("tr_burn_list", 0.0) < 0.5 && list_get(fsx_del(), 0.0) < 0.5 {
+            st_set("tr_burn_list", 1.0)
+            trash_refresh()
+        }
+        if ph > 3.5 {
+            st_set("tr_burn", 0.0)
+            st_set("tr_burn_list", 0.0)
+            trash_refresh()
+            bind d = fsx_del()
+            st_set("tr_msg", "burned " + num_str(st_get("tr_burned", 0.0)) + sel(st_get("tr_burned", 0.0) == 1.0, " item", " items") + sel(list_get(d, 0.0) > 0.5, " -- still erasing in the background", " -- gone for good") + sel(list_get(d, 2.0) > 0.5, " (" + num_str(list_get(d, 2.0)) + " could not be erased)", ""))
+        }
+    }
+    if !burning && tab < 0.5 && tr_count() > 0.5 {
+        bind br = tr_burn_rect()
+        if inside(mx, my, list_get(br, 0.0), list_get(br, 1.0), list_get(br, 2.0), list_get(br, 3.0)) && st_get("tr_ask", "") == "" {
+            bind tip = "(permanently delete all)"
+            bind tw = len(tip) * 8.0 + 14.0
+            px_rrect(mx - tw + 10.0, my + 18.0, tw, 20.0, 5.0, C_DOCK, 0.95)
+            px_rrect_outline(mx - tw + 10.0, my + 18.0, tw, 20.0, 5.0, C_FIRE)
+            t8(mx - tw + 17.0, my + 24.0, C_EMBER, tip)
+        }
+    }
+    return 0.0
+}
+
+fn trash_tab(x, y, mx, my) {
+    bind cx = x + 20.0
+    bind by = y + TB + 44.0
+    bind n = tr_count()
+    bind has = n > 0.5
+    tr_btn(cx, by, 96.0, "Restore", has, mx, my)
+    tr_btn(cx + 104.0, by, 96.0, "Delete", has, mx, my)
+    tr_btn(cx + 208.0, by, 104.0, "Select all", has, mx, my)
+    tr_btn(cx + 320.0, by, 84.0, "Refresh", true, mx, my)
+    # Burn all trash: an ember-coloured button with a flame
+    bind br = tr_burn_rect()
+    bind bx = list_get(br, 0.0)
+    bind hot = has && inside(mx, my, bx, by, 176.0, 26.0)
+    px_rrect(bx, by, 176.0, 26.0, 7.0, sel(has, sel(hot, C_EMBER, C_FIRE), C_TITLE))
+    if has { px_rrect(bx, by, 176.0, 12.0, 7.0, C_STRONG, 0.12) }
+    tr_flame(bx + 18.0, by + 8.0, 1.0, sel(has, sel(hot, C_FIRE, C_EMBER), C_DIM), sel(has, C_STRONG, C_TITLE))
+    t8(bx + 34.0, by + 9.0, sel(has, C_STRONG, cmix(C_DIM, C_TITLE, 0.5)), "Burn all trash")
+    # the columns
+    bind hy = by + 40.0
+    t8(cx + 28.0, hy, C_DIM, "Name")
+    t8(cx + 270.0, hy, C_DIM, "Original location")
+    t8(cx + 530.0, hy, C_DIM, "Deleted")
+    t8(x + TR_W - 76.0, hy, C_DIM, "Size")
+    px_rect(cx - 4.0, hy + 14.0, TR_W - 40.0, 1.0, C_BORDER)
+    if !has {
+        # an empty bin
+        bind ex = x + TR_W / 2.0
+        bind ey = y + TR_H / 2.0 - 10.0
+        px_rrect(ex - 34.0, ey - 30.0, 68.0, 10.0, 4.0, C_DIM)
+        px_rrect(ex - 10.0, ey - 38.0, 20.0, 8.0, 3.0, C_DIM)
+        px_rrect(ex - 28.0, ey - 18.0, 56.0, 70.0, 6.0, C_BORDER)
+        px_rect(ex - 14.0, ey - 8.0, 3.0, 50.0, C_DIM)
+        px_rect(ex - 1.0, ey - 8.0, 3.0, 50.0, C_DIM)
+        px_rect(ex + 12.0, ey - 8.0, 3.0, 50.0, C_DIM)
+        t8(ex - 72.0, ey + 66.0, C_DIM, "The Trash is empty")
+    }
+    bind items = tr_items()
+    bind rows = tr_rows()
+    bind sc = st_get("tr_scroll", 0.0)
+    bind cur = st_get("tr_cur", 0.0)
+    bind r = 0.0
+    while r < rows && sc + r < n {
+        bind i = sc + r
+        bind ry = hy + 22.0 + r * TR_ROW
+        bind nm = list_get(items, i * TR_F + 1.0)
+        bind orig = list_get(items, i * TR_F + 2.0)
+        bind isd = list_get(items, i * TR_F + 5.0) > 0.5
+        if tr_is_sel(i) || (st_get("tr_sel", "") == "" && i == cur) {
+            px_rrect(cx - 4.0, ry - 4.0, TR_W - 40.0, TR_ROW - 2.0, 5.0, accent(), 0.35)
+            px_rrect_outline(cx - 4.0, ry - 4.0, TR_W - 40.0, TR_ROW - 2.0, 5.0, accent())
+        } else if inside(mx, my, cx - 4.0, ry - 4.0, TR_W - 40.0, TR_ROW - 2.0) {
+            px_rrect(cx - 4.0, ry - 4.0, TR_W - 40.0, TR_ROW - 2.0, 5.0, C_TITLE)
+        }
+        os_file_icon(cx + 2.0, ry - 3.0, nm, isd)
+        t8(cx + 28.0, ry + 2.0, C_TEXT, props_val(nm, 28.0))
+        bind loc = sel(orig == "", "(unknown)", str_replace(files_parent(orig), home_dir(), "~"))
+        if loc == "" { bind loc = "/" }
+        t8(cx + 270.0, ry + 2.0, C_DIM, props_val(loc, 30.0))
+        bind when = list_get(items, i * TR_F + 3.0)
+        t8(cx + 530.0, ry + 2.0, C_DIM, sel(when > 0.5, fsx_date(when), "?"))
+        bind sz = sel(isd, "folder", fsx_size(list_get(items, i * TR_F + 4.0)))
+        t8(x + TR_W - 24.0 - len(sz) * 8.0, ry + 2.0, C_DIM, sz)
+        bind r = r + 1.0
+    }
+    bind fy = y + TR_H - 58.0
+    t8(cx, fy, C_TEXT, tr_total_str())
+    bind d = fsx_del()
+    if list_get(d, 0.0) > 0.5 { t8(cx + 400.0, fy, C_WARN, "erasing... " + num_str(list_get(d, 1.0)) + " removed") }
+    t8(cx, fy + 18.0, 14721098.0, st_get("tr_msg", ""))
+    t8(cx, y + TR_H - 22.0, C_DIM, "Enter: restore  Del: delete for good  Tab: disk tools  (never emptied on its own)")
+    return 0.0
+}
+
+fn tr_row_at(mx, my) {
+    bind x = st_get("trash_x", 0.0)
+    bind y = st_get("trash_y", 0.0)
+    bind hy = y + TB + 84.0
+    bind n = tr_count()
+    bind r = 0.0
+    while r < tr_rows() {
+        bind i = st_get("tr_scroll", 0.0) + r
+        if i < n && inside(mx, my, x + 16.0, hy + 18.0 + r * TR_ROW, TR_W - 40.0, TR_ROW - 2.0) { return i }
+        bind r = r + 1.0
+    }
+    return 0.0 - 1.0
+}
+
+fn tr_keep_visible() {
+    bind cur = st_get("tr_cur", 0.0)
+    bind sc = st_get("tr_scroll", 0.0)
+    if cur < sc { st_set("tr_scroll", cur) }
+    if cur >= sc + tr_rows() { st_set("tr_scroll", cur - tr_rows() + 1.0) }
+    return 0.0
+}
+
+fn tr_restore() {
+    bind ids = tr_selected()
+    if len(ids) < 0.5 { return 0.0 }
+    bind ok = 0.0
+    bind err = ""
+    bind last = ""
+    bind k = 0.0
+    while k < len(ids) {
+        bind r = fsx_trash_restore(list_get(ids, k))
+        if str_starts_with(r, "ok:") {
+            bind ok = ok + 1.0
+            bind last = str_slice(r, 3.0, str_len(r) - 3.0)
+        } else {
+            bind err = r
+        }
+        bind k = k + 1.0
+    }
+    st_set("tr_sel", "")
+    trash_refresh()
+    files_dirty_all()
+    if err != "" {
+        st_set("tr_msg", sel(ok > 0.5, "restored " + num_str(ok) + "; ", "") + err)
+        fsx_sound("error")
+    } else {
+        st_set("tr_msg", sel(ok == 1.0, "restored to " + last, "restored " + num_str(ok) + " items to where they were"))
+        fsx_sound("restore")
+    }
+    return 0.0
+}
+
+fn tr_delete_now() {
+    bind ids = tr_selected()
+    bind k = 0.0
+    while k < len(ids) {
+        fsx_trash_delete(list_get(ids, k))
+        bind k = k + 1.0
+    }
+    st_set("tr_sel", "")
+    st_set("tr_msg", "deleting " + num_str(len(ids)) + sel(len(ids) == 1.0, " item", " items") + " for good...")
+    st_set("tr_wait_del", 1.0)
+    fsx_sound("delete")
+    return 0.0
+}
+
+# ── the question box (delete / burn / optimize / clean up) ─────────────────
+fn tr_ask_text() {
+    bind a = st_get("tr_ask", "")
+    if a == "delete" { return "Delete " + num_str(len(tr_selected())) + " item(s) permanently? This can't be undone." }
+    if a == "burn" { return "Burn all trash? " + tr_total_str() + " will be deleted permanently." }
+    if a == "opt" { return st_get("tr_ask_msg", "") }
+    if a == "clean" { return "Delete the " + num_str(tr_clean_count()) + " checked items (" + fsx_size(tr_clean_bytes()) + ")?" }
+    return a
+}
+
+fn tr_ask_rect() {
+    bind x = st_get("trash_x", 0.0)
+    bind y = st_get("trash_y", 0.0)
+    return [x + 60.0, y + TR_H / 2.0 - 70.0, TR_W - 120.0, 128.0]
+}
+
+fn tr_ask_draw(x, y, mx, my) {
+    px_rect(x + 1.0, y + TB + 1.0, TR_W - 2.0, TR_H - TB - 2.0, 0.0, 0.45)
+    bind r = tr_ask_rect()
+    bind ax = list_get(r, 0.0)
+    bind ay = list_get(r, 1.0)
+    bind aw = list_get(r, 2.0)
+    px_rrect(ax + 4.0, ay + 6.0, aw, 128.0, 10.0, 0.0, 0.4)
+    px_rrect(ax, ay, aw, 128.0, 10.0, sel(st_get("tr_ask", "") == "burn", C_FIRE, accent()))
+    px_rrect(ax + 1.0, ay + 1.0, aw - 2.0, 126.0, 9.0, C_PANEL)
+    bind lines = wrap_words(tr_ask_text(), floor((aw - 40.0) / 8.0))
+    bind i = 0.0
+    while i < len(lines) && i < 4.0 {
+        t8(ax + 20.0, ay + 18.0 + i * 16.0, C_STRONG, list_get(lines, i))
+        bind i = i + 1.0
+    }
+    bind yes = sel(st_get("tr_ask", "") == "burn", "Burn", sel(st_get("tr_ask", "") == "opt", "Optimize", "Delete"))
+    tr_btn(ax + aw - 230.0, ay + 90.0, 100.0, yes + " (y)", true, mx, my)
+    tr_btn(ax + aw - 120.0, ay + 90.0, 100.0, "Cancel (n)", true, mx, my)
+    return 0.0
+}
+
+fn tr_ask_yes() {
+    bind a = st_get("tr_ask", "")
+    st_set("tr_ask", "")
+    if a == "delete" { tr_delete_now() }
+    if a == "burn" {
+        # the next frame's window becomes the picture that burns
+        st_set("tr_burn", 1.0)
+        st_set("tr_sel", "")
+        st_set("tr_msg", "")
+    }
+    if a == "opt" { st_set("tr_msg", fsx_opt_start(st_get("tr_drive", "system"))) }
+    if a == "clean" { tr_clean_run() }
+    return 0.0
+}
+
+fn tr_ask_click(mx, my) {
+    bind r = tr_ask_rect()
+    bind ax = list_get(r, 0.0)
+    bind ay = list_get(r, 1.0)
+    bind aw = list_get(r, 2.0)
+    if inside(mx, my, ax + aw - 230.0, ay + 90.0, 100.0, 26.0) { return tr_ask_yes() }
+    if inside(mx, my, ax + aw - 120.0, ay + 90.0, 100.0, 26.0) { st_set("tr_ask", "") }
+    return 0.0
+}
+
+fn wrap_words(s, maxc) {
+    bind words = str_split(s, " ")
+    bind out = []
+    bind line = ""
+    bind i = 0.0
+    while i < len(words) {
+        bind wd = list_get(words, i)
+        if line == "" {
+            bind line = wd
+        } else if len(line) + 1.0 + len(wd) <= maxc {
+            bind line = line + " " + wd
+        } else {
+            bind out = list_push(out, line)
+            bind line = wd
+        }
+        bind i = i + 1.0
+    }
+    if line != "" { bind out = list_push(out, line) }
+    return out
+}
+
+# ── Disk tools ──────────────────────────────────────────────────────────────
+fn tr_drives() {
+    if os_uptime() - st_get("tr_dt", 0.0 - 99.0) > 6.0 {
+        st_set("tr_drv", fsx_drives())
+        st_set("tr_dt", os_uptime())
+    }
+    return st_get("tr_drv", [])
+}
+
+fn disk_tab(x, y, mx, my) {
+    bind cx = x + 20.0
+    bind cy = y + TB + 46.0
+    bind drv = tr_drives()
+    bind nd = len(drv) / 6.0
+    bind cur = st_get("tr_drive", "system")
+    bind i = 0.0
+    while i < nd && i < 5.0 {
+        bind k = list_get(drv, i * 6.0)
+        bind ry = cy + i * 50.0
+        bind total = list_get(drv, i * 6.0 + 3.0)
+        bind free = list_get(drv, i * 6.0 + 4.0)
+        bind on = k == cur
+        px_rrect(cx - 4.0, ry - 4.0, TR_W - 40.0, 46.0, 6.0, sel(on, C_TITLE, C_DOCK))
+        if on { px_rrect_outline(cx - 4.0, ry - 4.0, TR_W - 40.0, 46.0, 6.0, accent()) }
+        bind label = sel(k == "system", "System storage (lingfs)", k + "  \"" + list_get(drv, i * 6.0 + 1.0) + "\"")
+        t8(cx + 6.0, ry + 3.0, C_STRONG, props_val(label, 50.0))
+        t8(cx + 430.0, ry + 3.0, C_DIM, props_val(list_get(drv, i * 6.0 + 2.0), 44.0))
+        bind used = max(0.0, total - free)
+        bind frac = sel(total > 0.0, used / total, 0.0)
+        bind bw = TR_W - 300.0
+        px_rrect(cx + 6.0, ry + 20.0, bw, 10.0, 5.0, C_BORDER)
+        px_rrect(cx + 6.0, ry + 20.0, max(10.0, bw * frac), 10.0, 5.0, sel(frac > 0.9, C_BAD, sel(frac > 0.75, C_WARN, accent())))
+        t8(cx + bw + 20.0, ry + 21.0, C_TEXT, fsx_size(free) + " free of " + fsx_size(total))
+        bind i = i + 1.0
+    }
+    bind by = cy + min(nd, 5.0) * 50.0 + 6.0
+    tr_btn(cx, by, 104.0, "Analyze", true, mx, my)
+    tr_btn(cx + 112.0, by, 104.0, "Optimize", true, mx, my)
+    tr_btn(cx + 224.0, by, 104.0, "Clean up", true, mx, my)
+    bind panel = st_get("tr_panel", "")
+    bind py = by + 40.0
+    if panel == "frag" || panel == "opt" {
+        bind fr = fsx_frag()
+        if list_get(fr, 0.0) > 0.5 {
+            bind head = sel(list_get(fr, 0.0) < 1.5, "analyzing " + list_get(fr, 5.0) + "... " + num_str(list_get(fr, 1.0)) + " files so far", "analysis of " + sel(list_get(fr, 5.0) == "system", "System storage", list_get(fr, 5.0)))
+            t8(cx, py, C_STRONG, head)
+            if list_get(fr, 0.0) > 1.5 {
+                bind lines = wrap_words(list_get(fr, 6.0), floor((TR_W - 60.0) / 8.0))
+                bind j = 0.0
+                while j < len(lines) && j < 5.0 {
+                    t8(cx, py + 20.0 + j * 16.0, C_TEXT, list_get(lines, j))
+                    bind j = j + 1.0
+                }
+            }
+        }
+        bind opst = fsx_opt()
+        if panel == "opt" && list_get(opst, 0.0) > 0.5 {
+            bind oy = py + 112.0
+            if list_get(opst, 0.0) < 1.5 {
+                bind of = max(1.0, list_get(opst, 2.0))
+                px_rrect(cx, oy, TR_W - 60.0, 8.0, 4.0, C_BORDER)
+                px_rrect(cx, oy, max(8.0, (TR_W - 60.0) * list_get(opst, 1.0) / of), 8.0, 4.0, C_GOOD)
+                t8(cx, oy + 16.0, C_TEXT, "optimizing " + num_str(list_get(opst, 1.0)) + " of " + num_str(of) + ": " + props_val(fs_basename(list_get(opst, 7.0)), 50.0))
+            } else {
+                bind lines = wrap_words(list_get(opst, 6.0), floor((TR_W - 60.0) / 8.0))
+                bind j = 0.0
+                while j < len(lines) && j < 3.0 {
+                    t8(cx, oy + j * 16.0, C_GOOD, list_get(lines, j))
+                    bind j = j + 1.0
+                }
+            }
+        }
+    }
+    if panel == "clean" { tr_clean_draw(cx, py, mx, my) }
+    t8(cx, y + TR_H - 40.0, 14721098.0, st_get("tr_msg", ""))
+    t8(cx, y + TR_H - 22.0, C_DIM, "click a drive, then Analyze / Optimize; Clean up looks in your home folder and asks first")
+    return 0.0
+}
+
+fn tr_clean_items() {
+    bind c = fsx_clean()
+    bind out = []
+    bind i = 2.0
+    while i + 2.0 < len(c) {
+        bind out = list_push(out, list_get(c, i))
+        bind out = list_push(out, list_get(c, i + 1.0))
+        bind out = list_push(out, list_get(c, i + 2.0))
+        bind i = i + 3.0
+    }
+    return out
+}
+
+fn tr_clean_on(p) { return str_find(st_get("tr_clean_off", "\n"), "\n" + p + "\n") < 0.0 }
+
+fn tr_clean_count() {
+    bind it = tr_clean_items()
+    bind n = 0.0
+    bind i = 0.0
+    while i < len(it) {
+        if tr_clean_on(list_get(it, i)) { bind n = n + 1.0 }
+        bind i = i + 3.0
+    }
+    return n
+}
+
+fn tr_clean_bytes() {
+    bind it = tr_clean_items()
+    bind n = 0.0
+    bind i = 0.0
+    while i < len(it) {
+        if tr_clean_on(list_get(it, i)) { bind n = n + list_get(it, i + 1.0) }
+        bind i = i + 3.0
+    }
+    return n
+}
+
+fn tr_clean_draw(cx, py, mx, my) {
+    bind c = fsx_clean()
+    bind it = tr_clean_items()
+    bind n = len(it) / 3.0
+    if list_get(c, 0.0) < 1.5 {
+        t8(cx, py, C_STRONG, "looking for temporary files, caches and leftovers... " + num_str(list_get(c, 1.0)) + " entries")
+        return 0.0
+    }
+    if n < 0.5 {
+        t8(cx, py, C_GOOD, "nothing to clean up: no leftovers, caches or unfinished files (" + num_str(list_get(c, 1.0)) + " entries looked at)")
+        return 0.0
+    }
+    t8(cx, py, C_STRONG, num_str(n) + " found -- untick what to keep, then Delete checked")
+    tr_btn(cx + TR_W - 220.0, py - 8.0, 160.0, "Delete checked", tr_clean_count() > 0.5, mx, my)
+    bind i = 0.0
+    while i < n && i < 8.0 {
+        bind ry = py + 24.0 + i * 20.0
+        bind p = list_get(it, i * 3.0)
+        bind on = tr_clean_on(p)
+        px_rrect(cx, ry - 2.0, 14.0, 14.0, 3.0, sel(on, accent(), C_BORDER))
+        if on { t8(cx + 3.0, ry + 1.0, C_PANEL, "x") }
+        t8(cx + 22.0, ry + 1.0, C_TEXT, props_val(str_replace(p, home_dir(), "~"), 46.0))
+        t8(cx + 400.0, ry + 1.0, C_DIM, props_val(list_get(it, i * 3.0 + 2.0), 30.0))
+        bind sz = fsx_size(list_get(it, i * 3.0 + 1.0))
+        t8(cx + TR_W - 60.0 - len(sz) * 8.0, ry + 1.0, C_DIM, sz)
+        bind i = i + 1.0
+    }
+    if n > 8.0 { t8(cx + 22.0, py + 24.0 + 8.0 * 20.0, C_DIM, "... and " + num_str(n - 8.0) + " more (all checked unless shown unticked)") }
+    return 0.0
+}
+
+fn tr_clean_run() {
+    bind it = tr_clean_items()
+    bind want = []
+    bind i = 0.0
+    while i < len(it) {
+        if tr_clean_on(list_get(it, i)) { bind want = list_push(want, list_get(it, i)) }
+        bind i = i + 3.0
+    }
+    bind n = fsx_clean_run(want)
+    st_set("tr_msg", "deleting " + num_str(n) + " leftover items...")
+    st_set("tr_wait_del", 1.0)
+    st_set("tr_panel", "")
+    st_set("tr_dt", 0.0 - 99.0)
+    fsx_sound("delete")
+    return 0.0
+}
+
+fn disk_click(x, y, mx, my) {
+    bind cx = x + 20.0
+    bind cy = y + TB + 46.0
+    bind drv = tr_drives()
+    bind nd = len(drv) / 6.0
+    bind i = 0.0
+    while i < nd && i < 5.0 {
+        if inside(mx, my, cx - 4.0, cy + i * 50.0 - 4.0, TR_W - 40.0, 46.0) {
+            st_set("tr_drive", list_get(drv, i * 6.0))
+            return 0.0
+        }
+        bind i = i + 1.0
+    }
+    bind by = cy + min(nd, 5.0) * 50.0 + 6.0
+    bind cur = st_get("tr_drive", "system")
+    if inside(mx, my, cx, by, 104.0, 26.0) {
+        st_set("tr_panel", "frag")
+        if fsx_frag_start(cur) < 0.5 { st_set("tr_msg", "can't analyze " + cur) } else { st_set("tr_msg", "") }
+        return 0.0
+    }
+    if inside(mx, my, cx + 112.0, by, 104.0, 26.0) {
+        bind fr = fsx_frag()
+        if cur == "system" {
+            st_set("tr_ask_msg", "Optimize the system storage? lingfs rewrites everything still in use into its spare area and frees the blocks of old versions (the same compaction it does by itself when it fills up). The old copy stays current until the new one is complete.")
+        } else if list_get(fr, 0.0) < 1.5 || list_get(fr, 5.0) != cur {
+            st_set("tr_panel", "frag")
+            fsx_frag_start(cur)
+            st_set("tr_msg", "analyzing first -- press Optimize again when the analysis is done")
+            return 0.0
+        } else {
+            st_set("tr_ask_msg", "Optimize " + cur + "? Each of the " + num_str(list_get(fr, 2.0)) + " fragmented files is copied to one free run, the copy is compared byte for byte with the original, and only then replaces it. Files' creation times become now. It can take a while; the desktop keeps working.")
+        }
+        st_set("tr_panel", "opt")
+        st_set("tr_ask", "opt")
+        return 0.0
+    }
+    if inside(mx, my, cx + 224.0, by, 104.0, 26.0) {
+        st_set("tr_panel", "clean")
+        st_set("tr_clean_off", "\n")
+        fsx_clean_start()
+        return 0.0
+    }
+    if st_get("tr_panel", "") == "clean" {
+        bind py = by + 40.0
+        if inside(mx, my, cx + TR_W - 220.0, py - 8.0, 160.0, 26.0) && tr_clean_count() > 0.5 {
+            st_set("tr_ask", "clean")
+            return 0.0
+        }
+        bind it = tr_clean_items()
+        bind j = 0.0
+        while j < len(it) / 3.0 && j < 8.0 {
+            if inside(mx, my, cx, py + 22.0 + j * 20.0, TR_W - 60.0, 18.0) {
+                bind p = list_get(it, j * 3.0)
+                bind off = st_get("tr_clean_off", "\n")
+                if tr_clean_on(p) { st_set("tr_clean_off", off + p + "\n") } else { st_set("tr_clean_off", str_replace(off, "\n" + p + "\n", "\n")) }
+            }
+            bind j = j + 1.0
+        }
+    }
+    return 0.0
+}
+
+# ── the Trash window's clicks and keys ─────────────────────────────────────
+# A window's close / min / max lights and its title bar (drag) -- true when that took the click.
+fn title_btn_any(name, ww, mx, my) {
+    bind k = win_key(name)
+    bind x = st_get(k + "_x", 0.0)
+    bind y = st_get(k + "_y", 0.0)
+    if inside(mx, my, x + ww - 2.0 * TB, y, 2.0 * TB, TB) {
+        entry_close(name)
+        return true
+    }
+    if inside(mx, my, x, y, ww - 3.0 * TB, TB) {
+        st_set("dragging", 1.0)
+        st_set("drag_win", k)
+        st_set("drag_dx", mx - x)
+        st_set("drag_dy", my - y)
+        win_raise(name)
+        return true
+    }
+    return false
+}
+
+# a click on the Trash or a Properties window: true (it is always used up there)
+fn tr_win_click(hw, mx, my) {
+    win_raise(hw)
+    st_set("menu", 0.0)
+    if hw == "props" { return props_click(mx, my) }
+    # nothing takes clicks while it burns
+    if st_get("tr_burn", 0.0) > 0.5 { return true }
+    if title_btn_any("trash", TR_W, mx, my) { return true }
+    if st_get("tr_ask", "") != "" {
+        tr_ask_click(mx, my)
+        return true
+    }
+    bind x = st_get("trash_x", 0.0)
+    bind y = st_get("trash_y", 0.0)
+    bind cx = x + 20.0
+    bind cy = y + TB + 16.0
+    if inside(mx, my, cx - 4.0, cy - 5.0, 84.0, 18.0) {
+        st_set("tr_tab", 0.0)
+        return true
+    }
+    if inside(mx, my, cx + 86.0, cy - 5.0, 116.0, 18.0) {
+        st_set("tr_tab", 1.0)
+        st_set("tr_dt", 0.0 - 99.0)
+        return true
+    }
+    if inside(mx, my, x + TR_W - 158.0, cy - 5.0, 142.0, 18.0) {
+        bind m = !fsx_muted()
+        fsx_mute(m)
+        write_file(home_dir() + "/.fsx-sounds", sel(m, "off", "on"))
+        if !m { fsx_sound("restore") }
+        return true
+    }
+    if st_get("tr_tab", 0.0) > 0.5 {
+        disk_click(x, y, mx, my)
+        return true
+    }
+    bind by = y + TB + 44.0
+    bind has = tr_count() > 0.5
+    if has && inside(mx, my, cx, by, 96.0, 26.0) { tr_restore() }
+    if has && inside(mx, my, cx + 104.0, by, 96.0, 26.0) { st_set("tr_ask", "delete") }
+    if has && inside(mx, my, cx + 208.0, by, 104.0, 26.0) { tr_sel_all() }
+    if inside(mx, my, cx + 320.0, by, 84.0, 26.0) { trash_refresh() }
+    bind br = tr_burn_rect()
+    if has && inside(mx, my, list_get(br, 0.0), list_get(br, 1.0), list_get(br, 2.0), list_get(br, 3.0)) { st_set("tr_ask", "burn") }
+    bind i = tr_row_at(mx, my)
+    if i >= 0.0 {
+        bind id = tr_id(i)
+        bind now = os_uptime()
+        if key_down("ctrl") {
+            bind m = sel(st_get("tr_sel", "") == "", "\n" + tr_id(st_get("tr_cur", 0.0)) + "\n", st_get("tr_sel", ""))
+            if str_find(m, "\n" + id + "\n") >= 0.0 { bind m = str_replace(m, "\n" + id + "\n", "\n") } else { bind m = m + id + "\n" }
+            st_set("tr_sel", m)
+            st_set("tr_cur", i)
+        } else if key_down("shift") {
+            bind a = st_get("tr_cur", 0.0)
+            bind m = "\n"
+            bind k = min(a, i)
+            while k <= max(a, i) {
+                bind m = m + tr_id(k) + "\n"
+                bind k = k + 1.0
+            }
+            st_set("tr_sel", m)
+        } else if i == st_get("tr_cur", 0.0) && now - st_get("tr_click_t", 0.0) < os_dblclick_time() {
+            st_set("tr_sel", "")
+            tr_restore()
+            st_set("tr_click_t", 0.0)
+        } else {
+            st_set("tr_sel", "")
+            st_set("tr_cur", i)
+            st_set("tr_click_t", now)
+        }
+    }
+    return true
+}
+
+fn tr_sel_all() {
+    bind m = "\n"
+    bind i = 0.0
+    while i < tr_count() {
+        bind m = m + tr_id(i) + "\n"
+        bind i = i + 1.0
+    }
+    st_set("tr_sel", m)
+    return 0.0
+}
+
+fn trash_keys() {
+    if st_get("tr_burn", 0.0) > 0.5 { return 0.0 }
+    if st_get("tr_ask", "") != "" {
+        if key_pressed("y") || key_pressed("enter") { tr_ask_yes() }
+        if key_pressed("n") { st_set("tr_ask", "") }
+        return 0.0
+    }
+    if key_pressed("tab") { st_set("tr_tab", sel(st_get("tr_tab", 0.0) > 0.5, 0.0, 1.0)) }
+    if st_get("tr_tab", 0.0) > 0.5 { return 0.0 }
+    bind n = tr_count()
+    if key_pressed("down") {
+        st_set("tr_sel", "")
+        st_set("tr_cur", min(st_get("tr_cur", 0.0) + 1.0, max(n - 1.0, 0.0)))
+    }
+    if key_pressed("up") {
+        st_set("tr_sel", "")
+        st_set("tr_cur", max(st_get("tr_cur", 0.0) - 1.0, 0.0))
+    }
+    if key_down("ctrl") && key_pressed("a") { tr_sel_all() }
+    if key_pressed("enter") && n > 0.5 { tr_restore() }
+    if key_pressed("delete") && n > 0.5 { st_set("tr_ask", "delete") }
+    if key_pressed("f5") { trash_refresh() }
+    tr_keep_visible()
+    return 0.0
+}
+
+# Esc on the Trash: the question first, then the window (never while it burns)
+fn trash_escape() {
+    if st_get("tr_burn", 0.0) > 0.5 { return 0.0 }
+    if st_get("tr_ask", "") != "" {
+        st_set("tr_ask", "")
+        return 0.0
+    }
+    st_set("trash_win", 0.0)
+    return 0.0
+}
+
+# ── every frame (desktop_main) ──────────────────────────────────────────────
+fn trash_tick() {
+    # the sounds setting, per user
+    if st_get("fsx_snd_user", "") != os_user() {
+        st_set("fsx_snd_user", os_user())
+        fsx_mute(str_trim(read_file(home_dir() + "/.fsx-sounds")) == "off")
+    }
+    # a background delete finished: say so where it was asked for, and refresh
+    bind d = fsx_del()
+    if list_get(d, 0.0) < 0.5 {
+        if st_get("tr_wait_del", 0.0) > 0.5 {
+            st_set("tr_wait_del", 0.0)
+            st_set("tr_msg", "deleted " + num_str(list_get(d, 1.0)) + " for good" + sel(list_get(d, 2.0) > 0.5, "; " + num_str(list_get(d, 2.0)) + " could not be deleted (" + fs_basename(list_get(d, 4.0)) + ")", ""))
+            trash_refresh()
+            st_set("tr_dt", 0.0 - 99.0)
+        }
+        if st_get("fpurge_on", 0.0) > 0.5 {
+            st_set("fpurge_on", 0.0)
+            bind keep = fwin()
+            files_use(st_get("fpurge_win", "files"))
+            st_set("fmsg", sel(list_get(d, 2.0) > 0.5, "could not delete " + fs_basename(list_get(d, 4.0)) + " (read-only?)", "deleted permanently"))
+            files_use(keep)
+            files_dirty_all()
+        }
+    }
+    # a copy / move ended: every Files window lists again (and no progress bar is left behind by
+    # a job something else -- an SSH bgcp -- acknowledged before Files saw it end)
+    bind cs = fs_copy_state()
+    if cs > 1.5 {
+        files_dirty_all()
+        # the other Files windows' "copying 40%..." line gets the result too
+        bind k = 0.0
+        while k < len(FILES_WINS) {
+            bind wn = list_get(FILES_WINS, k)
+            bind old = st_get(wn + ":fmsg", "")
+            if wn != fwin() && (str_starts_with(old, "copying") || str_starts_with(old, "moving")) { st_set(wn + ":fmsg", fs_copy_message()) }
+            bind k = k + 1.0
+        }
+    }
+    if cs < 0.5 && st_get("fcopy_on", 0.0) > 0.5 {
+        st_set("fcopy_on", 0.0)
+        files_dirty_all()
+    }
+    return 0.0
+}

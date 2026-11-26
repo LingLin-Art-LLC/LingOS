@@ -1,0 +1,107 @@
+# LingOS Studio for the Raspberry Pi 5: the desktop (apps/lingdesk) with the
+# user's three studios and the browser compiled into ONE kernel image --
+# LingStationX (music, ../LingStationX), LingDev (games, ../LingDev),
+# LingModeler (2D/3D, ../LingModeler) and Horizon (web, ../horizon-browser/ling)
+# -- the real apps, not copies. Each is a built-in app (start menu, dock;
+# Ctrl+Q returns to the desktop) on the in-kernel Ling runtime, with its own
+# folder in the user's home: projects in Projects/<App>, settings in
+# Programs/<App>, and its bundled files under apps/<name>/ in the image.
+#   ling build kernel/rpi-studio --platform rpi --out dist-lsx
+[project]
+name = "lingos-studio-rpi"
+version = "0.1.0"
+entry = "../../apps/lingdesk/main.ling"
+kind = "kernel"
+
+[app.lingstation]
+entry = "../../../LingStationX/ling/main.ling"
+root = "../../../LingStationX"
+# fonts, every template, FunKey's project file and the instrument patches (the preset browser). The projects themselves live on the card's
+# data partition (home/<user>/Projects/LingStationX), copied there or uploaded over SFTP.
+includes = ["assets/font.ttf", "assets/fonts/DaemonSans.ttf", "assets/fonts/Daemon.otf", "assets/fonts/Chesilin.ttf", "!assets/templates", "projects/FunKey/project.json", "!instruments"]
+
+[app.lingdev]
+entry = "../../../LingDev/ling/main_os.ling"
+root = "../../../LingDev"
+# the font, the sample projects (Demo, CutDemo, MenuDemo, Ling Breaker, Soul Symphony 2019,
+# Moko's Picture Book -- scenes, scripts, models, levels, fonts, sound effects and the Ling Breaker
+# title music; Soul Symphony's textures as a selection: the ball, portals, UI, a few of the 100
+# floor / wall / ceiling patterns, stars, NPC faces and emblems). The complete project folders
+# (music, every texture) are on the card's data partition (home/<user>/Projects/LingDev), which
+# the app reads first. Soul Symphony's music is Ogg Vorbis, which the kernel cannot decode yet.
+includes = ["assets/font.ttf", "assets/fonts/DaemonSans.ttf", "assets/fonts/Daemon.otf", "!projects/Demo/lingdev.toml", "!projects/Demo/scenes/*.lscene", "!projects/Demo/scripts/*.ling", "!projects/CutDemo/lingdev.toml", "!projects/CutDemo/scenes/*.lscene", "!projects/CutDemo/scripts/*.ling", "!projects/MenuDemo/lingdev.toml", "!projects/MenuDemo/scenes/*.lscene", "!projects/MenuDemo/scripts/*.ling", "!projects/LingBreaker/lingdev.toml", "!projects/LingBreaker/scenes/*.lscene", "!projects/LingBreaker/scripts/*.ling", "!projects/SoulSymphonyZH/lingdev.toml", "!projects/SoulSymphonyZH/scenes/*.lscene", "!projects/SoulSymphonyZH/scripts/*.ling", "!projects/SoulSymphonyZH/assets/models/*.ltm", "!projects/SoulSymphonyZH/assets/levels/*.ltm", "!projects/SoulSymphonyZH/assets/text/*", "!projects/SoulSymphonyZH/cache/fonts/*/*", "!projects/SoulSymphonyZH/assets/textures/ball/*", "!projects/SoulSymphonyZH/assets/textures/portals/*", "!projects/SoulSymphonyZH/assets/textures/monster/*", "!projects/SoulSymphonyZH/assets/textures/ui/*.svgz", "!projects/SoulSymphonyZH/assets/textures/patterns/floor/0010?-*.svgz", "!projects/SoulSymphonyZH/assets/textures/patterns/wall/0040?-*.svgz", "!projects/SoulSymphonyZH/assets/textures/patterns/ceiling/0000?-*.svgz", "!projects/SoulSymphonyZH/assets/textures/stars/0001?-*.svgz", "!projects/SoulSymphonyZH/assets/textures/npc/emblems/*.svgz", "!projects/SoulSymphonyZH/assets/textures/npc/faces/0047?-*.svgz", "!projects/LingBreaker/assets/fonts/ui.ttf", "!projects/LingBreaker/assets/sfx/*.wav", "!projects/LingBreaker/assets/music/*.beats", "!projects/LingBreaker/assets/music/CREDITS.txt", "!projects/LingBreaker/assets/music/title.wav", "!projects/LingBreaker/cache/fonts/*/*", "!projects/MokoStory/lingdev.toml", "!projects/MokoStory/scenes/*.lscene", "!projects/MokoStory/scripts/*.ling", "!projects/MokoStory/assets/sfx/*.wav", "!projects/MokoStory/assets/music/*.beats", "!projects/MokoStory/cache/fonts/*/*", "assets/charts/*.chart", "assets/sfx/dance/*.wav", "!projects/SoulSymphonyZH/assets/audio/boing0?.wav", "!projects/SoulSymphonyZH/assets/audio/portal_loop*.wav", "!projects/SoulSymphonyZH/assets/audio/start-dialog.wav", "!projects/SoulSymphonyZH/assets/audio/ball-jump.wav", "!projects/SoulSymphonyZH/assets/audio/hover.wav", "!projects/SoulSymphonyZH/assets/audio/warp.wav", "!projects/SoulSymphonyZH/assets/audio/ball_roll.wav", "!projects/SoulSymphonyZH/assets/audio/pickup.wav", "!projects/LingLingRevolution/lingdev.toml", "!projects/LingLingRevolution/scenes/*.lscene", "!projects/LingLingRevolution/scripts/*.ling", "!projects/LingLingRevolution/assets/midi/*.mid", "!projects/LingLingRevolution/assets/fonts/ui.ttf", "!projects/SoulSymphonyBattle/lingdev.toml", "!projects/SoulSymphonyBattle/scenes/*.lscene", "!projects/SoulSymphonyBattle/scripts/*.ling", "!projects/SoulSymphonyBattle/assets/display.cfg"]
+
+[app.lingmodeler]
+entry = "../../../LingModeler/ling/main_os.ling"
+root = "../../../LingModeler"
+includes = ["assets/font.ttf", "assets/fonts/DaemonSans.ttf", "examples/*.lmesh", "examples/*.ling", "examples/*.svg"]
+
+[app.lingcoder]
+# LingCoder (../ling-coder): a Geany/VS Code-style IDE for Ling, written in Ling.
+# entry_os runs the same ling/main.ling on the in-kernel interpreter. Only the
+# two display fonts and the bundled extensions are needed on LingOS.
+entry = "../../../ling-coder/ling/main.ling"
+root = "../../../ling-coder"
+includes = ["assets/font.ttf", "assets/fonts/DaemonSans.ttf", "extensions/claude/*.ling", "extensions/sample/*.ling"]
+
+[app.horizon]
+entry = "../../../horizon-browser/ling/main_os.ling"
+root = "../../../horizon-browser"
+includes = ["assets/font.ttf", "assets/fonts/DaemonSans.ttf", "assets/home.html"]
+
+[app.lingsys]
+# LingSys (../LingApps/ling-sys): the system monitor in the Ling Design System.
+# Same entry on LingOS -- main.ling's stats_poll routes to stats-lingos.ling
+# (live board/CPU/memory/process stats from the kernel) when os_win is 0.
+entry = "../../../LingApps/ling-sys/main.ling"
+root = "../../../LingApps/ling-sys"
+includes = ["assets/fonts/Daemon.otf", "assets/fonts/Chesilin.ttf"]
+
+[app.arcade]
+# Ling Arcade (../LingApps/ling-arcade): the game shelf with an NES console
+# emulated entirely in ling. The three UI fonts and the roms/ shelf are baked in.
+# NES (.nes) plays on the in-kernel pure-ling core; the SNES (.sfc) and N64 (.z64)
+# titles appear on the shelf but need the native emu_* cores LingOS does not have
+# yet, so they list but will not launch in-kernel. arcade scans roms/ with list_dir.
+entry = "../../../LingApps/ling-arcade/arcade.ling"
+root = "../../../LingApps/ling-arcade"
+includes = ["assets/fonts/*.ttf", "roms/*.nes", "roms/*.nes.sav"]
+
+[app.lingforfun]
+# FLY for FUN (../LingForFun): the real game client (client/src), via a shim that supplies the
+# desktop launcher's prelude. Its ~1 GB of runtime assets are NOT embedded: they live on the card's
+# data partition under home/<user>/Programs/LingForFun/assets (live/lingforfun-assets.py L:\).
+entry = "../../apps/lingforfun/main_os.ling"
+root = "../../../LingForFun/client"
+
+[app.messenger]
+# Ling Messenger (../ling-messenger): the real app -- post-quantum P2P chat over LWP-1, signed seed list
+entry = "../../../ling-messenger/ling/main.ling"
+root = "../../../ling-messenger"
+includes = ["ling/assets/fonts/*", "ling/assets/*.lmseeds"]
+
+[app.wallet]
+# Ling Wallet (../ling-wallet): wallet, full node and HyperTorus miner. The UI is the real app; its
+# node, wallet and miner isolates are the iso_* programs below (thread_spawn runs them as green
+# threads). Chain and keys live in the user's home: Programs/LingWallet/mainnet.
+entry = "../../../ling-wallet/ling/main.ling"
+root = "../../../ling-wallet"
+includes = ["ling/assets/fonts/*", "ling/assets/*.lwseeds"]
+
+[app.iso_node]
+entry = "../../apps/wallet/iso_node.ling"
+root = "../../../ling-wallet"
+
+[app.iso_walletd]
+entry = "../../apps/wallet/iso_walletd.ling"
+root = "../../../ling-wallet"
+
+[app.iso_miner]
+entry = "../../apps/wallet/iso_miner.ling"
+root = "../../../ling-wallet"
+
+[app.lingmusic]
+# Music (apps/lingmusic): the music library + visualizer (see kernel/x86_64-wm/Ling.toml)
+entry = "../../apps/lingmusic/main.ling"
+root = "../../../LingStationX"
+includes = ["assets/fonts/DaemonSans.ttf"]

@@ -1,0 +1,236 @@
+# Input methods: Settings > Input and the indicator in the top bar.
+# The methods themselves live in the kernel (drivers/ime.rs: Thai, Korean, Japanese,
+# Chinese, Daemon ...); this is their switchboard. Everything here is saved per user by
+# the kernel in ~/Programs/LingOS/input.conf (os_ime_* builtins), loaded after sign-in.
+
+# The methods in the user's order: [id, badge, name, enabled, option, default] each.
+fn ime_rows() {
+    bind out = []
+    bind lines = str_split(os_ime_info(), "\n")
+    bind i = 0.0
+    while i < len(lines) {
+        bind parts = str_split(list_get(lines, i), "\t")
+        if len(parts) >= 6.0 { bind out = list_push(out, parts) }
+        bind i = i + 1.0
+    }
+    return out
+}
+
+fn ime_cur_name() {
+    bind rows = ime_rows()
+    bind cur = os_ime_current()
+    bind i = 0.0
+    while i < len(rows) {
+        bind row = list_get(rows, i)
+        if list_get(row, 0.0) == cur { return list_get(row, 2.0) }
+        bind i = i + 1.0
+    }
+    return ""
+}
+
+# ── Settings > Input ─────────────────────────────────────────────────────────
+bind IME_FKEYS = [0.0, 5.0, 8.0, 9.0, 10.0, 12.0]
+bind IME_ROW_H = 26.0
+
+fn ime_fkey_label(n) {
+    if n < 0.5 { return "none" }
+    return "F" + num_str(n)
+}
+
+fn settings_tab_input(cx, cy, mx, my) {
+    t8(cx, cy, C_TEXT, "Tick the input methods to switch between; the dot marks the one used at sign-in.")
+    bind rows = ime_rows()
+    bind pick = st_get("ime_sel", "")
+    bind i = 0.0
+    while i < len(rows) {
+        bind row = list_get(rows, i)
+        bind id = list_get(row, 0.0)
+        bind on = list_get(row, 3.0) == "1"
+        bind ry = cy + 22.0 + i * IME_ROW_H
+        if id == pick { px_rrect(cx - 6.0, ry - 4.0, SET_W - 28.0, IME_ROW_H - 2.0, 5.0, C_TITLE) }
+        # the switch-list checkbox (English is always on)
+        px_rrect(cx, ry, 16.0, 16.0, 4.0, sel(on, accent(), C_BORDER))
+        if on { t8(cx + 4.0, ry + 4.0, C_PANEL, sel(id == "en", "-", "x")) }
+        # the default at sign-in
+        if list_get(row, 5.0) == "1" {
+            px_disc(cx + 32.0, ry + 8.0, 6.0, accent())
+        } else {
+            px_ring(cx + 32.0, ry + 8.0, 6.0, C_BORDER)
+        }
+        t8(cx + 48.0, ry + 4.0, C_STRONG, list_get(row, 1.0))
+        t8(cx + 96.0, ry + 4.0, sel(on, C_TEXT, C_DIM), list_get(row, 2.0))
+        bind opt = list_get(row, 4.0)
+        if opt != "" {
+            bind hot = inside(mx, my, cx + 340.0, ry - 3.0, 200.0, 22.0)
+            px_rrect(cx + 340.0, ry - 3.0, 200.0, 22.0, 6.0, sel(hot, accent(), C_DOCK))
+            t8(cx + 348.0, ry + 4.0, sel(hot, C_PANEL, C_TEXT), opt)
+        }
+        tray_button(cx + 556.0, ry - 4.0, 28.0, "^", mx, my)
+        tray_button(cx + 590.0, ry - 4.0, 28.0, "v", mx, my)
+        bind i = i + 1.0
+    }
+    bind sy = cy + 30.0 + len(rows) * IME_ROW_H
+    bind keys = os_ime_keys()
+    t8(cx, sy, C_TEXT, "Switch with")
+    toggle(cx, sy + 18.0, ime_bit(keys, 1.0), "Super+Space", mx, my)
+    toggle(cx + 190.0, sy + 18.0, ime_bit(keys, 2.0), "Ctrl+Shift", mx, my)
+    toggle(cx + 370.0, sy + 18.0, ime_bit(keys, 4.0), "Ctrl+Space", mx, my)
+    t8(cx, sy + 54.0, C_TEXT, "Extra switch key")
+    t8(cx + 150.0, sy + 54.0, C_STRONG, ime_fkey_label(os_ime_fkey()))
+    tray_button(cx + 200.0, sy + 48.0, 40.0, "<", mx, my)
+    tray_button(cx + 246.0, sy + 48.0, 40.0, ">", mx, my)
+    t8(cx + 300.0, sy + 54.0, C_DIM, "Super alone still opens Applications")
+    # the candidate box sits by the caret; dragging its grip moves it, and this puts it back
+    t8(cx, sy + 86.0, C_TEXT, "Candidate box")
+    bind moved = os_ime_box_moved() > 0.5
+    t8(cx + 150.0, sy + 86.0, C_STRONG, sel(moved, "moved by you (" + os_ime_box() + ")", "next to the caret"))
+    if moved { tray_button(cx + 400.0, sy + 80.0, 140.0, "Reset position", mx, my) }
+    t8(cx, sy + 104.0, C_DIM, "Drag its top strip to move it; double-click the strip to put it back.")
+    bind help_id = sel(pick == "", os_ime_current(), pick)
+    t8_wrap(cx, sy + 130.0, C_DIM, os_ime_help(help_id), 78.0, 7.0)
+    return 0.0
+}
+
+fn ime_bit(keys, b) {
+    return floor(keys / b) - floor(keys / (b * 2.0)) * 2.0 > 0.5
+}
+
+fn settings_click_input(mx, my, cx, cy) {
+    bind rows = ime_rows()
+    bind i = 0.0
+    while i < len(rows) {
+        bind row = list_get(rows, i)
+        bind id = list_get(row, 0.0)
+        bind ry = cy + 22.0 + i * IME_ROW_H
+        if inside(mx, my, cx - 4.0, ry - 4.0, 24.0, 24.0) {
+            os_ime_toggle(id)
+        } else if inside(mx, my, cx + 22.0, ry - 4.0, 20.0, 24.0) {
+            os_ime_default(id)
+        } else if list_get(row, 4.0) != "" && inside(mx, my, cx + 340.0, ry - 3.0, 200.0, 22.0) {
+            os_ime_option(id)
+        } else if inside(mx, my, cx + 556.0, ry - 4.0, 28.0, 24.0) {
+            os_ime_move(id, 0.0 - 1.0)
+        } else if inside(mx, my, cx + 590.0, ry - 4.0, 28.0, 24.0) {
+            os_ime_move(id, 1.0)
+        }
+        if inside(mx, my, cx - 6.0, ry - 4.0, SET_W - 28.0, IME_ROW_H - 2.0) { st_set("ime_sel", id) }
+        bind i = i + 1.0
+    }
+    bind sy = cy + 30.0 + len(rows) * IME_ROW_H
+    bind keys = os_ime_keys()
+    if inside(mx, my, cx, sy + 18.0, 150.0, 22.0) { os_ime_keys_set(sel(ime_bit(keys, 1.0), keys - 1.0, keys + 1.0)) }
+    if inside(mx, my, cx + 190.0, sy + 18.0, 150.0, 22.0) { os_ime_keys_set(sel(ime_bit(keys, 2.0), keys - 2.0, keys + 2.0)) }
+    if inside(mx, my, cx + 370.0, sy + 18.0, 150.0, 22.0) { os_ime_keys_set(sel(ime_bit(keys, 4.0), keys - 4.0, keys + 4.0)) }
+    bind fk = os_ime_fkey()
+    bind at = 0.0
+    bind k = 0.0
+    while k < len(IME_FKEYS) {
+        if list_get(IME_FKEYS, k) == fk { bind at = k }
+        bind k = k + 1.0
+    }
+    if inside(mx, my, cx + 200.0, sy + 48.0, 40.0, 24.0) { os_ime_fkey_set(list_get(IME_FKEYS, sel(at < 0.5, len(IME_FKEYS) - 1.0, at - 1.0))) }
+    if inside(mx, my, cx + 246.0, sy + 48.0, 40.0, 24.0) { os_ime_fkey_set(list_get(IME_FKEYS, sel(at + 1.0 >= len(IME_FKEYS), 0.0, at + 1.0))) }
+    if os_ime_box_moved() > 0.5 && inside(mx, my, cx + 400.0, sy + 80.0, 140.0, 24.0) { os_ime_box_reset() }
+    return 0.0
+}
+
+# ── the indicator in the top bar, and its menu ──────────────────────────────
+bind IME_BAR_X = 92.0
+bind IME_MENU_W = 300.0
+
+fn ime_bar_w() {
+    return os_text8_w(os_ime_badge()) + 16.0 + 8.0 + os_text8_w(ime_cur_name())
+}
+
+fn ime_bar(mx, my) {
+    bind b = os_ime_badge()
+    bind bw = os_text8_w(b) + 16.0
+    bind open = st_get("ime_menu", 0.0) > 0.5
+    bind hot = inside(mx, my, IME_BAR_X, 0.0, ime_bar_w(), TOP_H)
+    px_rrect(IME_BAR_X, 5.0, bw, 20.0, 5.0, sel(open || hot, accent(), C_TITLE))
+    t8(IME_BAR_X + 8.0, 11.0, sel(open || hot, C_PANEL, C_STRONG), b)
+    t8(IME_BAR_X + bw + 8.0, 11.0, C_DIM, ime_cur_name())
+    return 0.0
+}
+
+# the enabled methods, in order
+fn ime_menu_rows() {
+    bind out = []
+    bind rows = ime_rows()
+    bind i = 0.0
+    while i < len(rows) {
+        if list_get(list_get(rows, i), 3.0) == "1" { bind out = list_push(out, list_get(rows, i)) }
+        bind i = i + 1.0
+    }
+    return out
+}
+
+fn ime_bar_popup(w, mx, my) {
+    if st_get("ime_menu", 0.0) < 0.5 { return 0.0 }
+    bind rows = ime_menu_rows()
+    bind x = IME_BAR_X
+    bind y = TOP_H + 6.0
+    bind ph = len(rows) * 24.0 + 40.0
+    px_rrect(x + 4.0, y + 5.0, IME_MENU_W, ph, 8.0, 0.0, 0.31)
+    px_rrect(x, y, IME_MENU_W, ph, 8.0, C_BORDER)
+    px_rrect(x + 1.0, y + 1.0, IME_MENU_W - 2.0, ph - 2.0, 7.0, C_PANEL)
+    bind cur = os_ime_current()
+    bind i = 0.0
+    while i < len(rows) {
+        bind row = list_get(rows, i)
+        bind ry = y + 6.0 + i * 24.0
+        if list_get(row, 0.0) == cur {
+            px_rrect(x + 6.0, ry, IME_MENU_W - 12.0, 22.0, 5.0, C_TITLE)
+            px_rect(x + 8.0, ry + 4.0, 3.0, 14.0, accent())
+        } else if inside(mx, my, x + 6.0, ry, IME_MENU_W - 12.0, 22.0) {
+            px_rrect(x + 6.0, ry, IME_MENU_W - 12.0, 22.0, 5.0, C_TITLE_IDLE)
+        }
+        t8(x + 18.0, ry + 7.0, C_STRONG, list_get(row, 1.0))
+        t8(x + 66.0, ry + 7.0, C_TEXT, list_get(row, 2.0))
+        bind i = i + 1.0
+    }
+    bind sy = y + 10.0 + len(rows) * 24.0
+    bind hot = inside(mx, my, x + 6.0, sy, IME_MENU_W - 12.0, 22.0)
+    if hot { px_rrect(x + 6.0, sy, IME_MENU_W - 12.0, 22.0, 5.0, C_TITLE_IDLE) }
+    t8(x + 18.0, sy + 7.0, C_DIM, "Input settings...   (Super+Space switches)")
+    return 0.0
+}
+
+# A click: 1 when the indicator or its menu took it. Elsewhere the menu closes.
+fn ime_bar_click(mx, my, w, h) {
+    bind open = st_get("ime_menu", 0.0) > 0.5
+    if inside(mx, my, IME_BAR_X, 0.0, ime_bar_w(), TOP_H) {
+        st_set("ime_menu", sel(open, 0.0, 1.0))
+        return 1.0
+    }
+    if !open { return 0.0 }
+    st_set("ime_menu", 0.0)
+    bind rows = ime_menu_rows()
+    bind x = IME_BAR_X
+    bind y = TOP_H + 6.0
+    bind i = 0.0
+    while i < len(rows) {
+        if inside(mx, my, x + 6.0, y + 6.0 + i * 24.0, IME_MENU_W - 12.0, 22.0) {
+            os_ime_select(list_get(list_get(rows, i), 0.0))
+            return 1.0
+        }
+        bind i = i + 1.0
+    }
+    if inside(mx, my, x + 6.0, y + 10.0 + len(rows) * 24.0, IME_MENU_W - 12.0, 22.0) {
+        settings_open(w, h)
+        bind k = 0.0
+        while k < len(SET_TABS) {
+            if list_get(SET_TABS, k) == "Input" { st_set("set_tab", k) }
+            bind k = k + 1.0
+        }
+        return 1.0
+    }
+    return sel(inside(mx, my, x, y, IME_MENU_W, len(rows) * 24.0 + 40.0), 1.0, 0.0)
+}
+
+# Licences of the input-method data, for About.
+fn ime_credits(x, y) {
+    t8(x, y, C_DIM, "Input: mozc OSS dictionary (IPAdic, NAIST), CC-CEDICT (CC BY-SA 4.0),")
+    t8(x, y + 14.0, C_DIM, "jieba word frequencies (MIT), Noto (OFL), Daemon Chesilin (the Poulsens, the Lins)")
+    return 0.0
+}

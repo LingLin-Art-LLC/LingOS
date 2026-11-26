@@ -1,0 +1,22 @@
+[package]
+name = "lingboot"
+version = "0.1.0"
+edition = "2021"
+description = "LingOS UEFI loader: loads the Multiboot2 kernel ELF and starts it (BOOTX64.EFI)"
+
+[[bin]]
+name = "lingboot"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = true
+codegen-units = 1
+
+[profile.dev]
+panic = "abort"

@@ -1,0 +1,20 @@
+# weekly-cleanup.lcron
+# Sundays at 03:00: clear temporary downloads and the automatic screenshots
+# (the screenshot-to-sftp job already put those on the NAS).
+#
+# File steps only touch your own home and media/ (USB sticks, the data
+# disk); never the system's account data. A pattern works in the last part
+# of a path only: "Downloads/*.tmp". This job needs no keyring and no screen,
+# so it also runs at boot before anyone signs in.
+
+job "Weekly cleanup"
+    weekly on sun at 03:00                # = cron 0 3 * * 0
+    missed   catchup                      # the PC was off on Sunday night: do it at the next boot
+
+step tmp   = delete("Downloads/*.tmp")
+step part  = delete("Downloads/*.part")
+step shots = delete("Photos/Screenshots/LingCal-*.png")
+
+# what was done goes to the run log (Schedule > Run log)
+on_ok    log("{tmp.out}; {part.out}; {shots.out}")
+on_fail  log("cleanup stopped: {error}")

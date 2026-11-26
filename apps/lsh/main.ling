@@ -17,19 +17,547 @@ fn is_wheel() -> u64 {
     return ling_kernel_user_is_wheel()
 }
 
+// ── ROYGBIV helpers ──────────────────────────────────────────────────
+// VGA has 16 colors; the rainbow we can honestly make of them:
+// 4 red · 6 orange(brown) · 14 yellow · 10 green · 11 cyan · 9 blue · 13 violet
+fn vg(fg) {
+    ling_kernel_vga_set_color(fg, 0)
+}
+
+fn roy_color(i) {
+    bind k = i % 7
+    if k == 0 { return 4 }
+    if k == 1 { return 6 }
+    if k == 2 { return 14 }
+    if k == 3 { return 10 }
+    if k == 4 { return 11 }
+    if k == 5 { return 9 }
+    return 13
+}
+
+// a rainbow rule across the terminal, 7 colored segments (intrinsics only)
+fn roy_rule() {
+    bind i = 0
+    while i < 7 {
+        vg(roy_color(i))
+        ling_kernel_vga_write_str("----------")
+        bind i = i + 1
+    }
+    vg(7)
+    ling_kernel_vga_write_str("\n")
+}
+
+// print each word of a line in the next rainbow color (intrinsics only)
+fn roy_words(line) {
+    bind rest = line
+    bind i = 0
+    while len(rest) > 0 {
+        bind word = ling_kernel_str_cmd(rest)
+        bind rest = ling_kernel_str_arg(rest)
+        vg(roy_color(i))
+        ling_kernel_print_lstr(word)
+        ling_kernel_vga_write_str(" ")
+        bind i = i + 1
+    }
+    vg(7)
+    ling_kernel_vga_write_str("\n")
+}
+
+// ── miao, the traveling shrine (行宫) ────────────────────────────────
+// A text-only edition of the miao version control system, shaped for
+// lingfs (32 entries per directory, 4096 objects per volume): the whole
+// history lives in a handful of files — .miao/SOUL, .miao/souls,
+// .miao/altar and .miao/book, an append-only book of rites. Unchanged
+// files are recorded by hash only (|same), so the book stays small.
+// Desktop miao is the full temple; this shrine travels light.
+
+fn msh_pfx() {
+    bind c = ling_kernel_cwd()
+    if len(c) == 0 {
+        return ""
+    }
+    return c + "/"
+}
+
+fn msh_read(name) {
+    return read_file(msh_pfx() + name)
+}
+
+fn msh_write(name, content) {
+    write_file(msh_pfx() + name, content)
+    return 1
+}
+
+fn msh_hash(content) {
+    return lw_h256("miao-shrine", [text_hex(content)])
+}
+
+fn msh_exists() {
+    return len(msh_read(".miao/SOUL")) > 0
+}
+
+// current soul name from SOUL ("soul: main")
+fn msh_soul() {
+    bind s = msh_read(".miao/SOUL")
+    if len(s) == 0 {
+        return "main"
+    }
+    return ling_kernel_str_arg(s)
+}
+
+// tip rite number of a soul, from .miao/souls lines "name|n"
+fn msh_tip(soul) {
+    bind lines = str_split(msh_read(".miao/souls"), "\n")
+    bind i = 0
+    while i < len(lines) {
+        bind ln = list_get(lines, i)
+        if starts_with(ln, soul + "|") {
+            return to_number(str_slice(ln, len(soul) + 1, 16))
+        }
+        bind i = i + 1
+    }
+    return 0
+}
+
+fn msh_set_tip(soul, n) {
+    bind lines = str_split(msh_read(".miao/souls"), "\n")
+    bind out = ""
+    bind found = 0
+    bind i = 0
+    while i < len(lines) {
+        bind ln = list_get(lines, i)
+        if len(ln) > 0 {
+            if starts_with(ln, soul + "|") {
+                bind out = out + soul + "|" + num_str(n) + "\n"
+                bind found = 1
+            } else {
+                bind out = out + ln + "\n"
+            }
+        }
+        bind i = i + 1
+    }
+    if found == 0 {
+        bind out = out + soul + "|" + num_str(n) + "\n"
+    }
+    msh_write(".miao/souls", out)
+    return 1
+}
+
+// the hash a path had at or before rite n ("" if never)
+fn msh_hash_at(path, n) {
+    bind lines = str_split(msh_read(".miao/book"), "\n")
+    bind best = ""
+    bind cur = 0
+    bind i = 0
+    while i < len(lines) {
+        bind ln = list_get(lines, i)
+        if starts_with(ln, "===rite|") {
+            bind body = str_slice(ln, 8, 4096)
+            bind cur = to_number(ling_kernel_str_cmd(str_replace(body, "|", " ")))
+        } else if starts_with(ln, "---" + path + "|") {
+            if cur <= n {
+                bind h = str_slice(ln, len(path) + 4, 4096)
+                // strip a trailing "|same" marker
+                bind sp = str_find(h, "|")
+                if sp >= 0 {
+                    bind h = str_slice(h, 0, sp)
+                }
+                bind best = h
+            }
+        }
+        bind i = i + 1
+    }
+    return best
+}
+
+// the full content a path had at or before rite n
+fn msh_content_at(path, n) {
+    bind lines = str_split(msh_read(".miao/book"), "\n")
+    bind best = ""
+    bind have = 0
+    bind cur = 0
+    bind collecting = 0
+    bind acc = ""
+    bind i = 0
+    while i < len(lines) {
+        bind ln = list_get(lines, i)
+        if starts_with(ln, "===rite|") {
+            bind body = str_slice(ln, 8, 4096)
+            bind cur = to_number(ling_kernel_str_cmd(str_replace(body, "|", " ")))
+            bind collecting = 0
+        } else if starts_with(ln, "---" + path + "|") {
+            if cur <= n {
+                if str_find(ln, "|same") >= 0 {
+                    // content unchanged since an earlier rite: keep what we have
+                    bind collecting = 0
+                } else {
+                    bind collecting = 1
+                    bind acc = ""
+                }
+            } else {
+                bind collecting = 0
+            }
+        } else if starts_with(ln, "---end") {
+            if collecting == 1 {
+                bind best = acc
+                bind have = 1
+            }
+            bind collecting = 0
+        } else if collecting == 1 {
+            // stored lines carry one leading space
+            bind acc = acc + str_slice(ln, 1, 65536) + "\n"
+        }
+        bind i = i + 1
+    }
+    if have == 0 {
+        return ""
+    }
+    return best
+}
+
+fn msh_kai() {
+    if msh_exists() {
+        vg(6)
+        ling_kernel_vga_write_str("a shrine already stands here\n")
+        vg(7)
+        return 0
+    }
+    msh_write(".miao/SOUL", "soul: main")
+    msh_write(".miao/souls", "main|0\n")
+    msh_write(".miao/altar", "")
+    msh_write(".miao/book", "")
+    roy_rule()
+    vg(10)
+    ling_kernel_vga_write_str("the ground is consecrated -- a traveling shrine stands here\n")
+    vg(7)
+    ling_kernel_vga_write_str("  miao gong <file>   place a spirit on the altar\n")
+    ling_kernel_vga_write_str("  miao ji <words>    seal the altar into a rite\n")
+    return 1
+}
+
+fn msh_gong(file) {
+    if len(file) == 0 {
+        ling_kernel_vga_write_str("usage: miao gong <file>\n")
+        return 0
+    }
+    bind content = msh_read(file)
+    if len(content) == 0 {
+        vg(4)
+        ling_kernel_vga_write_str("no such spirit (or empty/binary): ")
+        ling_kernel_print_lstr(file)
+        ling_kernel_vga_write_str("\n")
+        vg(7)
+        return 0
+    }
+    bind h = msh_hash(content)
+    bind lines = str_split(msh_read(".miao/altar"), "\n")
+    bind out = ""
+    bind i = 0
+    while i < len(lines) {
+        bind ln = list_get(lines, i)
+        if len(ln) > 0 {
+            if starts_with(ln, file + "|") == false {
+                bind out = out + ln + "\n"
+            }
+        }
+        bind i = i + 1
+    }
+    msh_write(".miao/altar", out + file + "|" + h + "\n")
+    vg(14)
+    ling_kernel_vga_write_str("+ offered ")
+    ling_kernel_print_lstr(file)
+    ling_kernel_vga_write_str("\n")
+    vg(7)
+    return 1
+}
+
+fn msh_ji(msg) {
+    bind altar = msh_read(".miao/altar")
+    if len(altar) == 0 {
+        vg(6)
+        ling_kernel_vga_write_str("the altar is bare -- miao gong <file> first\n")
+        vg(7)
+        return 0
+    }
+    if len(msg) == 0 {
+        ling_kernel_vga_write_str("usage: miao ji <inscription words>\n")
+        return 0
+    }
+    bind soul = msh_soul()
+    bind n = msh_tip(soul) + 1
+    bind entry = "===rite|" + num_str(n) + "|" + num_str(ling_kernel_rtc_unix_ts()) + "|" + soul + "|" + msg + "\n"
+    bind lines = str_split(altar, "\n")
+    bind i = 0
+    while i < len(lines) {
+        bind ln = list_get(lines, i)
+        if len(ln) > 0 {
+            bind sp = str_find(ln, "|")
+            bind file = str_slice(ln, 0, sp)
+            bind h = str_slice(ln, sp + 1, 4096)
+            bind prev = msh_hash_at(file, n - 1)
+            if prev == h {
+                // unchanged: record the hash only, the book stays light
+                bind entry = entry + "---" + file + "|" + h + "|same\n---end\n"
+            } else {
+                bind entry = entry + "---" + file + "|" + h + "\n"
+                bind content = msh_read(file)
+                bind cl = str_split(content, "\n")
+                bind q = 0
+                while q < len(cl) {
+                    bind entry = entry + " " + list_get(cl, q) + "\n"
+                    bind q = q + 1
+                }
+                bind entry = entry + "---end\n"
+            }
+        }
+        bind i = i + 1
+    }
+    msh_write(".miao/book", msh_read(".miao/book") + entry)
+    msh_write(".miao/altar", "")
+    msh_set_tip(soul, n)
+    vg(10)
+    ling_kernel_vga_write_str("* rite ")
+    ling_kernel_print_lstr(num_str(n))
+    ling_kernel_vga_write_str(" sealed on soul ")
+    ling_kernel_print_lstr(soul)
+    ling_kernel_vga_write_str("\n")
+    vg(7)
+    return 1
+}
+
+fn msh_wen() {
+    if msh_exists() == false {
+        vg(6)
+        ling_kernel_vga_write_str("no shrine here -- miao kai to consecrate\n")
+        vg(7)
+        return 0
+    }
+    bind soul = msh_soul()
+    vg(9)
+    ling_kernel_vga_write_str("soul ")
+    ling_kernel_print_lstr(soul)
+    vg(13)
+    ling_kernel_vga_write_str("  rite ")
+    ling_kernel_print_lstr(num_str(msh_tip(soul)))
+    ling_kernel_vga_write_str("\n")
+    bind altar = msh_read(".miao/altar")
+    if len(altar) == 0 {
+        vg(10)
+        ling_kernel_vga_write_str("the shrine is serene -- the altar is bare\n")
+        vg(7)
+        return 1
+    }
+    vg(14)
+    ling_kernel_vga_write_str("on the altar:\n")
+    bind lines = str_split(altar, "\n")
+    bind i = 0
+    while i < len(lines) {
+        bind ln = list_get(lines, i)
+        if len(ln) > 0 {
+            bind sp = str_find(ln, "|")
+            ling_kernel_vga_write_str("  ")
+            ling_kernel_print_lstr(str_slice(ln, 0, sp))
+            ling_kernel_vga_write_str("\n")
+        }
+        bind i = i + 1
+    }
+    vg(7)
+    return 1
+}
+
+fn msh_pu() {
+    bind lines = str_split(msh_read(".miao/book"), "\n")
+    bind shown = 0
+    bind i = 0
+    while i < len(lines) {
+        bind ln = list_get(lines, i)
+        if starts_with(ln, "===rite|") {
+            bind body = str_slice(ln, 8, 4096)
+            // body is n|time|soul|msg
+            bind p1 = str_find(body, "|")
+            bind n = str_slice(body, 0, p1)
+            bind rest = str_slice(body, p1 + 1, 4096)
+            bind p2 = str_find(rest, "|")
+            bind rest = str_slice(rest, p2 + 1, 4096)
+            bind p3 = str_find(rest, "|")
+            bind soul = str_slice(rest, 0, p3)
+            bind msg = str_slice(rest, p3 + 1, 4096)
+            vg(roy_color(to_number(n)))
+            ling_kernel_vga_write_str("rite ")
+            ling_kernel_print_lstr(n)
+            vg(9)
+            ling_kernel_vga_write_str("  [")
+            ling_kernel_print_lstr(soul)
+            ling_kernel_vga_write_str("]  ")
+            vg(7)
+            ling_kernel_print_lstr(msg)
+            ling_kernel_vga_write_str("\n")
+            bind shown = shown + 1
+        }
+        bind i = i + 1
+    }
+    if shown == 0 {
+        ling_kernel_vga_write_str("the genealogy is empty -- no rites yet\n")
+    }
+    return 1
+}
+
+fn msh_hun(arg) {
+    if len(arg) == 0 {
+        bind cur = msh_soul()
+        bind lines = str_split(msh_read(".miao/souls"), "\n")
+        bind i = 0
+        while i < len(lines) {
+            bind ln = list_get(lines, i)
+            if len(ln) > 0 {
+                bind sp = str_find(ln, "|")
+                bind name = str_slice(ln, 0, sp)
+                if name == cur {
+                    vg(10)
+                    ling_kernel_vga_write_str("* ")
+                } else {
+                    vg(9)
+                    ling_kernel_vga_write_str("o ")
+                }
+                ling_kernel_print_lstr(ln)
+                ling_kernel_vga_write_str("\n")
+            }
+            bind i = i + 1
+        }
+        vg(7)
+        return 1
+    }
+    msh_set_tip(arg, msh_tip(msh_soul()))
+    vg(10)
+    ling_kernel_vga_write_str("new soul kindled: ")
+    ling_kernel_print_lstr(arg)
+    ling_kernel_vga_write_str("  (miao zhao ")
+    ling_kernel_print_lstr(arg)
+    ling_kernel_vga_write_str(" to summon it)\n")
+    vg(7)
+    return 1
+}
+
+// summon a soul (or a rite number of the current soul) into the worktree
+fn msh_zhao(arg) {
+    if len(arg) == 0 {
+        ling_kernel_vga_write_str("usage: miao zhao <soul | rite-number>\n")
+        return 0
+    }
+    bind n = to_number(arg)
+    bind target_soul = msh_soul()
+    if n == 0 {
+        bind target_soul = arg
+        bind n = msh_tip(arg)
+        msh_write(".miao/SOUL", "soul: " + arg)
+    }
+    // rebuild every path recorded up to rite n
+    bind lines = str_split(msh_read(".miao/book"), "\n")
+    bind done = ""
+    bind restored = 0
+    bind i = 0
+    while i < len(lines) {
+        bind ln = list_get(lines, i)
+        if starts_with(ln, "---") {
+            if starts_with(ln, "---end") == false {
+                bind body = str_slice(ln, 3, 4096)
+                bind sp = str_find(body, "|")
+                bind path = str_slice(body, 0, sp)
+                if str_find(done, "[" + path + "]") < 0 {
+                    bind done = done + "[" + path + "]"
+                    bind content = msh_content_at(path, n)
+                    if len(content) > 0 {
+                        msh_write(path, content)
+                        bind restored = restored + 1
+                    }
+                }
+            }
+        }
+        bind i = i + 1
+    }
+    msh_write(".miao/altar", "")
+    vg(10)
+    ling_kernel_vga_write_str("* summoned ")
+    ling_kernel_print_lstr(target_soul)
+    ling_kernel_vga_write_str(" at rite ")
+    ling_kernel_print_lstr(num_str(n))
+    ling_kernel_vga_write_str(" -- ")
+    ling_kernel_print_lstr(num_str(restored))
+    ling_kernel_vga_write_str(" spirit(s) renewed\n")
+    vg(7)
+    return 1
+}
+
+fn msh_help() {
+    roy_rule()
+    vg(13)
+    ling_kernel_vga_write_str("miao -- the traveling shrine (text spirits only on LingOS)\n")
+    vg(7)
+    ling_kernel_vga_write_str("  miao kai            consecrate: begin a shrine here (init)\n")
+    ling_kernel_vga_write_str("  miao wen            divine: soul, rite, altar     (status)\n")
+    ling_kernel_vga_write_str("  miao gong <file>    offer a spirit to the altar   (add)\n")
+    ling_kernel_vga_write_str("  miao ji <words>     seal the altar into a rite    (commit)\n")
+    ling_kernel_vga_write_str("  miao pu             read the genealogy             (log)\n")
+    ling_kernel_vga_write_str("  miao hun [name]     list souls / kindle one        (branch)\n")
+    ling_kernel_vga_write_str("  miao zhao <s|n>     summon a soul or rite          (checkout)\n")
+    ling_kernel_vga_write_str("  (the full temple -- diffs, chunks, ssh fairs -- lives in desktop miao)\n")
+}
+
+fn run_miao(arg) {
+    bind sub = ling_kernel_str_cmd(arg)
+    bind rest = ling_kernel_str_arg(arg)
+    if sub == "kai" || sub == "init" || sub == "consecrate" {
+        msh_kai()
+    } else if sub == "wen" || sub == "status" || sub == "divine" {
+        msh_wen()
+    } else if sub == "gong" || sub == "add" || sub == "offer" {
+        msh_gong(rest)
+    } else if sub == "ji" || sub == "commit" || sub == "rite" {
+        msh_ji(rest)
+    } else if sub == "pu" || sub == "log" || sub == "lineage" {
+        msh_pu()
+    } else if sub == "hun" || sub == "branch" || sub == "soul" {
+        msh_hun(rest)
+    } else if sub == "zhao" || sub == "checkout" || sub == "summon" {
+        msh_zhao(rest)
+    } else {
+        msh_help()
+    }
+}
+
 fn print_help() {
-    ling_kernel_vga_write_str("Available commands:\n")
-    ling_kernel_vga_write_str("  help                    clear                   ls\n")
-    ling_kernel_vga_write_str("  cat <name>              write <name> <text>     hostname\n")
-    ling_kernel_vga_write_str("  cd <dir>                pwd                     echo <text>\n")
-    ling_kernel_vga_write_str("  whoami                  groups                  about\n")
-    ling_kernel_vga_write_str("  login                   su <user>               passwd\n")
-    ling_kernel_vga_write_str("  useradd*                groupmod <user> <grp>*  pkginstall <blob>*\n")
-    ling_kernel_vga_write_str("  lingfu list|search|install*                    sudo <cmd...>\n")
-    ling_kernel_vga_write_str("  selftest proctest ps    theme dark|light         nettest\n")
-    ling_kernel_vga_write_str("  ling-life               play (tape player: space/s/q)\n")
-    ling_kernel_vga_write_str("  curl <url> [file]       bring <url> (browser in ling; --out saves)\n")
+    roy_rule()
+    ling_kernel_vga_set_color(4, 0)
+    ling_kernel_vga_write_str("  files      ")
+    ling_kernel_vga_set_color(7, 0)
+    ling_kernel_vga_write_str("ls   cat <name>   write <name> <text>   cd <dir>   pwd   echo\n")
+    ling_kernel_vga_set_color(6, 0)
+    ling_kernel_vga_write_str("  people     ")
+    ling_kernel_vga_set_color(7, 0)
+    ling_kernel_vga_write_str("whoami   groups   login   su <user>   passwd   useradd*\n")
+    ling_kernel_vga_set_color(14, 0)
+    ling_kernel_vga_write_str("  versions   ")
+    ling_kernel_vga_set_color(7, 0)
+    ling_kernel_vga_write_str("miao (the traveling shrine: kai wen gong ji pu hun zhao)\n")
+    ling_kernel_vga_set_color(10, 0)
+    ling_kernel_vga_write_str("  packages   ")
+    ling_kernel_vga_set_color(7, 0)
+    ling_kernel_vga_write_str("lingfu sync|list|search|install*   pkginstall <blob>*   sudo <cmd>\n")
+    ling_kernel_vga_set_color(11, 0)
+    ling_kernel_vga_write_str("  network    ")
+    ling_kernel_vga_set_color(7, 0)
+    ling_kernel_vga_write_str("curl <url> [file]   bring <url>   nettest   ssh-serve on|off   sshd\n")
+    ling_kernel_vga_set_color(9, 0)
+    ling_kernel_vga_write_str("  system     ")
+    ling_kernel_vga_set_color(7, 0)
+    ling_kernel_vga_write_str("hostname   theme dark|light   selftest   proctest   ps   about\n")
+    ling_kernel_vga_set_color(13, 0)
+    ling_kernel_vga_write_str("  delight    ")
+    ling_kernel_vga_set_color(7, 0)
+    ling_kernel_vga_write_str("play (tape: space/s/q)   ling-life   rainbow [words]\n")
+    ling_kernel_vga_set_color(8, 0)
     ling_kernel_vga_write_str("  (* needs the wheel group -- run directly if you're in it, or via sudo)\n")
+    ling_kernel_vga_set_color(7, 0)
 }
 
 // The full command dispatch, shared between the main loop and `sudo`'s
@@ -291,6 +819,39 @@ fn run_command(cmd, arg) {
             ling_kernel_vga_write_str("sshd: listening on port 22 (see serial log)...\n")
             ling_kernel_sshd_serve()
         }
+    } else if cmd == "ssh-serve" {
+        // The persistent SSH + SFTP server: on/off now AND at every boot
+        // (one switch with Settings > Startup). Uses whatever address the
+        // system has -- the saved static IP (netstatic) or a DHCP lease.
+        if arg == "on" || arg == "start" || arg == "enable" {
+            bind net_ok = ling_kernel_net_init()
+            if net_ok == 0 {
+                ling_kernel_vga_set_color(12, 0)
+                ling_kernel_vga_write_str("ssh-serve: no NIC found -- can't listen\n")
+                ling_kernel_vga_set_color(7, 0)
+            } else {
+                ling_kernel_sshd_set(1)
+                ling_kernel_vga_set_color(10, 0)
+                ling_kernel_vga_write_str("ssh-serve: ON -- SSH + SFTP on port 22 (persisted: starts at boot)\n")
+                ling_kernel_vga_set_color(7, 0)
+            }
+        } else if arg == "off" || arg == "stop" || arg == "disable" {
+            ling_kernel_sshd_set(0)
+            ling_kernel_vga_write_str("ssh-serve: OFF -- the listener is closed and it stays off at boot\n")
+        } else {
+            if ling_kernel_sshd_running() == 1 {
+                ling_kernel_vga_set_color(10, 0)
+                ling_kernel_vga_write_str("ssh-serve: running (SSH + SFTP, port 22)\n")
+                ling_kernel_vga_set_color(7, 0)
+            } else {
+                ling_kernel_vga_write_str("ssh-serve: off\n")
+            }
+            if ling_kernel_services_ssh_enabled() == 1 {
+                ling_kernel_vga_write_str("  starts at boot (ssh-serve off to stop)\n")
+            } else {
+                ling_kernel_vga_write_str("  not started at boot (ssh-serve on to start)\n")
+            }
+        }
     } else if cmd == "selftest" {
         bind ok = ling_kernel_fs_selftest()
         if ok == 1 {
@@ -451,13 +1012,22 @@ fn run_command(cmd, arg) {
                 ling_kernel_vga_write_str("\n")
             }
         }
+    } else if cmd == "miao" {
+        run_miao(arg)
+    } else if cmd == "rainbow" {
+        if len(arg) == 0 {
+            roy_rule()
+        } else {
+            roy_words(arg)
+        }
     } else if cmd == "" {
         ling_kernel_vga_write_str("")
     } else {
         ling_kernel_vga_set_color(12, 0)
         ling_kernel_vga_write_str("unknown command: ")
         ling_kernel_print_lstr(cmd)
-        ling_kernel_vga_write_str(" (try 'help')\n")
+        ling_kernel_vga_set_color(8, 0)
+        ling_kernel_vga_write_str("  -- the shell knows no such ceremony (try 'help')\n")
         ling_kernel_vga_set_color(7, 0)
     }
 }
@@ -468,11 +1038,34 @@ fn run_command(cmd, arg) {
 // grey `$` otherwise) -- not an elevation indicator (nothing here holds a
 // persistent elevated session, see `sudo`'s doc comment above), just group
 // membership.
+// zsh-style two-line ROYGBIV prompt. Line one: the path in red, and --
+// when the cwd holds a .miao shrine -- a colored segment with the living
+// soul and a yellow + when offerings sit on the altar, the way zsh's
+// git prompt shows the branch and a dirty mark. Line two: user@host and
+// the wheel-colored #/$ as before. Intrinsics only: the prompt must
+// never lean on anything that could fail.
 fn print_prompt() {
     ling_kernel_vga_set_color(4, 0)
     ling_kernel_vga_write_str("/")
     bind cwd = ling_kernel_cwd()
     ling_kernel_print_lstr(cwd)
+    // miao shrine segment, like zsh in a git repo
+    bind soul_line = ling_kernel_fs_read(".miao/SOUL")
+    if len(soul_line) > 0 {
+        ling_kernel_vga_set_color(8, 0)
+        ling_kernel_vga_write_str("  (")
+        ling_kernel_vga_set_color(13, 0)
+        ling_kernel_vga_write_str("miao:")
+        ling_kernel_vga_set_color(11, 0)
+        ling_kernel_print_lstr(ling_kernel_str_arg(soul_line))
+        bind altar = ling_kernel_fs_read(".miao/altar")
+        if len(altar) > 0 {
+            ling_kernel_vga_set_color(14, 0)
+            ling_kernel_vga_write_str(" +")
+        }
+        ling_kernel_vga_set_color(8, 0)
+        ling_kernel_vga_write_str(")")
+    }
     ling_kernel_vga_write_str("\n")
     ling_kernel_vga_set_color(9, 0)
     bind who = ling_kernel_whoami()

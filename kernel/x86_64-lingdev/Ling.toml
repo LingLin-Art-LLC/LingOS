@@ -1,0 +1,12 @@
+# The x86_64 LingOS desktop with LingDev (../LingDev) as its built-in app, for QEMU / VirtualBox
+# checks of the editor on the in-kernel runtime before flashing a Pi.
+#   ling build kernel/x86_64-lingdev --platform kernel --out dist
+[project]
+name = "lingos-lingdev-x86_64"
+version = "0.1.0"
+entry = "main.ling"
+kind = "kernel"
+graphics = true
+bundle_app = "lingdev:../../../LingDev/ling/main_os.ling"
+embed_root = "../../../LingDev"
+includes = ["assets/font.ttf", "assets/fonts/DaemonSans.ttf", "assets/fonts/Daemon.otf", "projects/Demo/lingdev.toml", "projects/Demo/scenes/*.lscene", "projects/Demo/scripts/*.ling", "projects/CutDemo/lingdev.toml", "projects/CutDemo/scenes/*.lscene", "projects/CutDemo/scripts/*.ling", "projects/MenuDemo/lingdev.toml", "projects/MenuDemo/scenes/*.lscene", "projects/MenuDemo/scripts/*.ling"]

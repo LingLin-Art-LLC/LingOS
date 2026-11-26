@@ -1,0 +1,2343 @@
+# ============================================================
+# Music for LingOS -- the music library (iTunes style), in LingStationX's look.
+#   top     transport (previous, play / pause, next), the "LCD" (cover, song, artist -- album,
+#           seek bar, a live spectrum behind it), volume, search
+#   left    Library: Songs, Artists, Albums, Genres, Now Playing; Playlists: Recently Added,
+#           Most Played, Top Rated (smart), then yours
+#   right   the view: a sortable song table, artist / genre lists, an album cover grid, a
+#           playlist, or Now Playing (the desktop's visualizer -- Ring / Bars / Scope -- with
+#           the cover and Up Next)
+#   bottom  songs, total time, the scan's progress
+# Songs come in with Add Files / Add Folder (folders are scanned, sub-folders too), or from Files
+# (a double-clicked song is added and plays). Tags + covers: os_audio_tags (kernel drivers/tags.rs).
+# The library is home/<user>/.lingmusic/ (library.tsv, playlists.tsv, settings.tsv, covers/).
+#
+# Keys: Space play / pause, Enter play the selection, Up / Down / PageUp / PageDown / Home / End
+# move, Tab switches between the sidebar and the list, Ctrl+Right / Ctrl+Left next / previous
+# song, Left / Right seek 5 s, + / - volume, Ctrl+F search (typing a letter starts a search too),
+# Esc clears the search / closes a menu, Ctrl+1..5 Songs / Artists / Albums / Genres / Now
+# Playing, Ctrl+O add files, Ctrl+Shift+O add folder, Ctrl+N new playlist, Ctrl+P add the
+# selection to a playlist, Ctrl+S shuffle, Ctrl+R repeat (off / all / one), 0..5 rate, V the
+# visualizer's look, Alt+Up / Alt+Down move a song in a playlist, Delete remove from the
+# playlist (in Songs: from the library), Ctrl+L show the playing song, Ctrl+Q / Esc quit.
+# ============================================================
+
+# ---- LingStationX's palette (main.ling) ----
+bind C_BG = 1776411.0
+bind C_DEEP = 657930.0
+bind C_SIDE = 1447706.0
+bind C_LINE = 3947580.0
+bind C_LINE_SOFT = 2763826.0
+bind C_TEXT = 13488344.0
+bind C_DIM = 9212056.0
+bind C_STRONG = 16119285.0
+bind C_SEL = 23680.0
+bind C_SEL_ROW = 2503756.0
+bind C_HOVER = 1975340.0
+bind C_ARR_BG = 526603.0
+bind C_RULER = 1184792.0
+bind C_POPUP = 1973794.0
+bind C_POPUP_LINE = 4605518.0
+bind C_RED = 15551031.0
+bind C_ORANGE = 16225310.0
+bind C_YELLOW = 16242758.0
+bind C_GREEN = 4573296.0
+bind C_BLUE = 3910379.0
+bind C_INDIGO = 4875480.0
+bind C_VIOLET = 10114006.0
+bind ACCENTS = [15551031.0, 16225310.0, 16242758.0, 4573296.0, 3910379.0, 4875480.0, 10114006.0]
+
+# the desktop draws its window strip over the top of an app's surface
+bind TOP_Y = 30.0
+bind HEAD_H = 72.0
+bind SIDE_W = 214.0
+bind STATUS_H = 26.0
+bind ROW_H = 24.0
+bind HDR_H = 26.0
+bind TILE = 168.0
+bind MP_BANDS = 48.0
+bind MP_MODES = ["Ring", "Bars", "Scope"]
+bind AUDIO_EXTS = ["mp3", "flac", "ogg", "wav"]
+
+# the song table's columns: title, key, width (0 = takes the rest)
+bind COL_NAMES = ["#", "Title", "Artist", "Album", "Time", "Year", "Genre", "Plays", "Rating"]
+bind COL_KEYS = ["track", "title", "artist", "album", "dur", "year", "genre", "plays", "rating"]
+bind COL_W = [44.0, 0.0, 190.0, 200.0, 64.0, 56.0, 120.0, 56.0, 92.0]
+
+# ---------- small helpers ----------
+fn choose(c, a, b) {
+    if c { return a }
+    return b
+}
+fn clampf(x, lo, hi) {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+# strings compare numerically in compiled Ling: equality by length + position (as Specs does)
+fn same(a, b) {
+    if str_len(a) != str_len(b) { return false }
+    if str_len(a) < 0.5 { return true }
+    return str_find(a, b) == 0.0
+}
+fn blank(s) { return str_len(str_trim(s)) < 0.5 }
+fn inside(mx, my, x, y, bw, bh) { return mx >= x && my >= y && mx < x + bw && my < y + bh }
+fn mxy_in(x, y, bw, bh) { return inside(st_get("mx", 0.0), st_get("my", 0.0), x, y, bw, bh) }
+fn clicked(x, y, bw, bh) { return st_get("click", 0.0) > 0.5 && mxy_in(x, y, bw, bh) }
+fn rclicked(x, y, bw, bh) { return st_get("rclick", 0.0) > 0.5 && mxy_in(x, y, bw, bh) }
+fn eat_click() {
+    st_set("click", 0.0)
+    st_set("rclick", 0.0)
+    return 0.0
+}
+fn ctrl() { return key_down("ctrl") || key_down("rctrl") }
+fn shift() { return key_down("shift") || key_down("rshift") }
+fn alt() { return key_down("alt") || key_down("ralt") }
+fn c_r(c) { return floor(c / 65536.0) }
+fn c_g(c) { return floor(c / 256.0) - floor(c / 65536.0) * 256.0 }
+fn c_b(c) { return c - floor(c / 256.0) * 256.0 }
+fn cmix(a, b, t) {
+    bind r = c_r(a) + (c_r(b) - c_r(a)) * t
+    bind g = c_g(a) + (c_g(b) - c_g(a)) * t
+    bind bb = c_b(a) + (c_b(b) - c_b(a)) * t
+    return floor(r) * 65536.0 + floor(g) * 256.0 + floor(bb)
+}
+fn font() { return st_get("font", 0.0) }
+fn txt(x, y, size, color, s) { px_text(font(), x, y, size, color, s) }
+fn txt_w(size, s) { return font_width(font(), size, s) }
+fn fit(size, maxw, s) { return px_fit(font(), size, maxw, s) }
+fn txt_fit(x, y, size, maxw, color, s) { txt(x, y, size, color, fit(size, maxw, s)) }
+fn txt_c(cx, y, size, color, s) { txt(cx - txt_w(size, s) / 2.0, y, size, color, s) }
+fn txt_r(rx, y, size, color, s) { txt(rx - txt_w(size, s), y, size, color, s) }
+fn two(n) {
+    if n < 10.0 { return "0" + num_str(floor(n)) }
+    return num_str(floor(n))
+}
+fn mp_time(s) {
+    bind t = max(0.0, floor(s))
+    bind h = floor(t / 3600.0)
+    bind m = floor((t - h * 3600.0) / 60.0)
+    if h > 0.5 { return num_str(h) + ":" + two(m) + ":" + two(t - h * 3600.0 - m * 60.0) }
+    return num_str(m) + ":" + two(t - m * 60.0)
+}
+fn ext_of(name) {
+    bind parts = str_split(name, ".")
+    if len(parts) < 2.0 { return "" }
+    return str_lower(list_get(parts, len(parts) - 1.0))
+}
+fn is_audio(name) {
+    bind e = ext_of(name)
+    bind k = 0.0
+    while k < len(AUDIO_EXTS) {
+        if same(e, list_get(AUDIO_EXTS, k)) { return true }
+        bind k = k + 1.0
+    }
+    return false
+}
+fn clean(s) { return str_replace(str_replace(str_replace(s, "\t", " "), "\n", " "), "\r", "") }
+fn user_dir() { return "home/" + os_user() + "/.lingmusic" }
+fn cover_path(i) { return user_dir() + "/covers/" + num_str(i) + ".bmp" }
+
+# ---------- LingStationX's design-system bits (ds.ling) ----------
+fn ds_brackets(x, y, w, h, n, col) {
+    px_hline(x, y, n, col)
+    px_vline(x, y, n, col)
+    px_hline(x + w - n, y, n, col)
+    px_vline(x + w - 1.0, y, n, col)
+    px_hline(x, y + h - 1.0, n, col)
+    px_vline(x, y + h - n, n, col)
+    px_hline(x + w - n, y + h - 1.0, n, col)
+    px_vline(x + w - 1.0, y + h - n, n, col)
+}
+fn ds_ink() { return 9083318.0 }
+fn key_blue() { return 6465000.0 }
+
+# a LingStationX button: dark box, outline, hatch when hot or primary, corner brackets
+fn button(x, y, bw, bh, label, primary) {
+    bind hot = mxy_in(x, y, bw, bh)
+    bind col = choose(primary, key_blue(), ds_ink())
+    px_rect(x, y, bw, bh, cmix(C_BG, 0.0, 0.35))
+    if primary { px_hatch(x + 1.0, y + 1.0, bw - 2.0, bh - 2.0, col, 45.0, 5.0, 0.22) }
+    if hot { px_hatch(x + 1.0, y + 1.0, bw - 2.0, bh - 2.0, col, 45.0, 4.0, 0.3) }
+    px_outline(x, y, bw, bh, col, choose(hot || primary, 0.95, 0.6))
+    if hot || primary { ds_brackets(x, y, bw, bh, min(5.0, bh * 0.3), col) }
+    txt_c(x + bw / 2.0, y + (bh - 13.0) / 2.0 - 1.0, 13.0, choose(hot || primary, C_STRONG, C_TEXT), label)
+    return clicked(x, y, bw, bh)
+}
+
+# a toggle chip (shuffle / repeat): lit in its colour when on
+fn chip(x, y, bw, bh, label, on, col) {
+    bind hot = mxy_in(x, y, bw, bh)
+    px_rect(x, y, bw, bh, cmix(C_BG, 0.0, 0.3))
+    if on {
+        px_hatch(x + 1.0, y + 1.0, bw - 2.0, bh - 2.0, col, 45.0, 5.0, 0.25)
+        px_outline(x, y, bw, bh, col, 0.95)
+        ds_brackets(x, y, bw, bh, 4.0, col)
+    } else if hot {
+        px_outline(x, y, bw, bh, ds_ink(), 0.8)
+    } else {
+        px_outline(x, y, bw, bh, C_LINE, 0.8)
+    }
+    txt_c(x + bw / 2.0, y + (bh - 12.0) / 2.0 - 1.0, 12.0, choose(on, C_STRONG, C_DIM), label)
+    return clicked(x, y, bw, bh)
+}
+
+# ---------- glyphs ----------
+fn tri_right(x, cy, s, col) {
+    bind k = 0.0
+    while k < s {
+        px_vline(x + k, cy - (s - k) / 2.0, s - k, col)
+        bind k = k + 1.0
+    }
+}
+fn tri_left(x, cy, s, col) {
+    bind k = 0.0
+    while k < s {
+        px_vline(x + s - k, cy - (s - k) / 2.0, s - k, col)
+        bind k = k + 1.0
+    }
+}
+fn glyph_play(cx, cy, s, col) { tri_right(cx - s * 0.35, cy, s, col) }
+fn glyph_pause(cx, cy, s, col) {
+    px_rect(cx - s * 0.4, cy - s / 2.0, s * 0.28, s, col)
+    px_rect(cx + s * 0.12, cy - s / 2.0, s * 0.28, s, col)
+}
+fn glyph_next(cx, cy, s, col) {
+    tri_right(cx - s * 0.55, cy, s * 0.7, col)
+    tri_right(cx - s * 0.1, cy, s * 0.7, col)
+    px_rect(cx + s * 0.5, cy - s * 0.35, 2.0, s * 0.7, col)
+}
+fn glyph_prev(cx, cy, s, col) {
+    px_rect(cx - s * 0.55, cy - s * 0.35, 2.0, s * 0.7, col)
+    tri_left(cx - s * 0.45, cy, s * 0.7, col)
+    tri_left(cx, cy, s * 0.7, col)
+}
+fn glyph_speaker(x, cy, col, lvl) {
+    px_rect(x, cy - 3.0, 4.0, 6.0, col)
+    bind k = 0.0
+    while k < 5.0 {
+        px_vline(x + 4.0 + k, cy - 3.0 - k, 6.0 + 2.0 * k, col)
+        bind k = k + 1.0
+    }
+    if lvl > 0.05 { px_vline(x + 12.0, cy - 3.0, 6.0, col) }
+    if lvl > 0.4 { px_vline(x + 15.0, cy - 5.0, 10.0, col) }
+    if lvl > 0.75 { px_vline(x + 18.0, cy - 7.0, 14.0, col) }
+}
+# rating: five dots, lit to the song's stars
+fn draw_rating(x, cy, r, col) {
+    bind k = 0.0
+    while k < 5.0 {
+        if k < r { px_disc(x + 6.0 + k * 15.0, cy, 4.0, col) } else { px_ring(x + 6.0 + k * 15.0, cy, 3.5, C_LINE) }
+        bind k = k + 1.0
+    }
+}
+
+# ---------- sort keys ----------
+# A number that orders strings: the first 8 characters in base 38 (space < digits < letters <
+# anything else), case-folded, a leading "the " skipped. Non-Latin text sorts after Latin.
+bind SORT_ABC = " 0123456789abcdefghijklmnopqrstuvwxyz"
+fn str_key(s0) {
+    bind s = str_lower(str_trim(s0))
+    if str_starts_with(s, "the ") { bind s = str_slice(s, 4.0, str_len(s) - 4.0) }
+    bind v = 0.0
+    bind i = 0.0
+    while i < 8.0 {
+        bind code = 0.0
+        if i < str_len(s) {
+            bind code = str_find(SORT_ABC, str_slice(s, i, 1.0)) + 1.0
+            if code < 0.5 { bind code = 38.0 }
+        }
+        bind v = v * 39.0 + code
+        bind i = i + 1.0
+    }
+    return v
+}
+
+# ---------- the library (parallel store lists, index = song id) ----------
+bind L_FIELDS = ["L_path", "L_title", "L_artist", "L_album", "L_aart", "L_track", "L_disc", "L_year", "L_genre", "L_dur", "L_added", "L_plays", "L_rating", "L_cover", "L_last", "L_gone"]
+fn lib_n() { return st_llen("L_path") }
+fn lib_s(f, i) { return st_lget(f, i) }
+fn lib_title(i) { return st_lget("L_title", i) }
+fn lib_artist(i) {
+    bind a = st_lget("L_artist", i)
+    if blank(a) { return "Unknown Artist" }
+    return a
+}
+fn lib_album(i) {
+    bind a = st_lget("L_album", i)
+    if blank(a) { return "Unknown Album" }
+    return a
+}
+fn lib_aart(i) {
+    bind a = st_lget("L_aart", i)
+    if blank(a) { return lib_artist(i) }
+    return a
+}
+fn lib_genre(i) {
+    bind g = st_lget("L_genre", i)
+    if blank(g) { return "Unknown Genre" }
+    return g
+}
+fn lib_gone(i) { return st_lget("L_gone", i) > 0.5 }
+fn lib_index_of(path) { return st_get("lp:" + path, 0.0) - 1.0 }
+
+fn lib_add(path, t) {
+    bind i = lib_index_of(path)
+    bind fresh = i < 0.0
+    if fresh {
+        bind i = lib_n()
+        st_lpush("L_path", path)
+        st_lpush("L_added", os_time())
+        st_lpush("L_plays", 0.0)
+        st_lpush("L_rating", 0.0)
+        st_lpush("L_last", 0.0)
+        st_lpush("L_gone", 0.0)
+        st_lpush("L_title", "")
+        st_lpush("L_artist", "")
+        st_lpush("L_album", "")
+        st_lpush("L_aart", "")
+        st_lpush("L_track", 0.0)
+        st_lpush("L_disc", 0.0)
+        st_lpush("L_year", "")
+        st_lpush("L_genre", "")
+        st_lpush("L_dur", 0.0)
+        st_lpush("L_cover", 0.0)
+        st_set("lp:" + path, i + 1.0)
+    }
+    st_lset("L_title", i, clean(list_get(t, 0.0)))
+    st_lset("L_artist", i, clean(list_get(t, 1.0)))
+    st_lset("L_album", i, clean(list_get(t, 2.0)))
+    st_lset("L_aart", i, clean(list_get(t, 3.0)))
+    st_lset("L_track", i, list_get(t, 4.0))
+    st_lset("L_disc", i, list_get(t, 5.0))
+    st_lset("L_year", i, clean(list_get(t, 6.0)))
+    st_lset("L_genre", i, clean(list_get(t, 7.0)))
+    st_lset("L_dur", i, list_get(t, 8.0))
+    if list_get(t, 9.0) > 0.5 { st_lset("L_cover", i, 1.0) }
+    st_lset("L_gone", i, 0.0)
+    st_set("lib_dirty", 1.0)
+    st_set("groups_dirty", 1.0)
+    st_set("view_dirty", 1.0)
+    return i
+}
+
+# the album key a cover is shared by (one cover per album, not one per song)
+fn album_key(i) { return str_lower(lib_aart(i)) + "|" + str_lower(lib_album(i)) }
+
+# read a file's tags and add it (cover only once per album)
+fn lib_scan_file(path) {
+    if !is_audio(path) { return 0.0 - 1.0 }
+    bind i = lib_index_of(path)
+    bind idx = choose(i < 0.0, lib_n(), i)
+    bind t = os_audio_tags(path, "")
+    if len(t) < 9.5 { return 0.0 - 1.0 }
+    # the album's cover: the first song of it that has one keeps it
+    bind ak = "acov:" + str_lower(choose(blank(list_get(t, 3.0)), list_get(t, 1.0), list_get(t, 3.0))) + "|" + str_lower(list_get(t, 2.0))
+    if st_get(ak, 0.0 - 1.0) < 0.0 {
+        bind t2 = os_audio_tags(path, cover_path(idx))
+        if len(t2) > 9.5 && list_get(t2, 9.0) > 0.5 {
+            bind t = t2
+            st_set(ak, idx)
+        }
+    }
+    return lib_add(path, t)
+}
+
+# ---------- saving / loading ----------
+fn lib_save() {
+    fs_mkdir(user_dir())
+    bind out = ""
+    bind i = 0.0
+    bind n = lib_n()
+    while i < n {
+        if !lib_gone(i) {
+            bind out = out + st_lget("L_path", i) + "\t" + st_lget("L_title", i) + "\t" + st_lget("L_artist", i) + "\t" + st_lget("L_album", i) + "\t" + st_lget("L_aart", i) + "\t" + num_str(st_lget("L_track", i)) + "\t" + num_str(st_lget("L_disc", i)) + "\t" + st_lget("L_year", i) + "\t" + st_lget("L_genre", i) + "\t" + num_str(st_lget("L_dur", i)) + "\t" + num_str(st_lget("L_added", i)) + "\t" + num_str(st_lget("L_plays", i)) + "\t" + num_str(st_lget("L_rating", i)) + "\t" + num_str(st_lget("L_cover", i)) + "\t" + num_str(st_lget("L_last", i)) + "\n"
+        }
+        bind i = i + 1.0
+    }
+    write_file(user_dir() + "/library.tsv", out)
+    # playlists: name, then the song paths
+    bind pl = ""
+    bind p = 0.0
+    while p < st_llen("P_name") {
+        bind line = clean(st_lget("P_name", p))
+        bind key = "P_items:" + num_str(p)
+        bind k = 0.0
+        while k < st_llen(key) {
+            bind line = line + "\t" + st_lget("L_path", st_lget(key, k))
+            bind k = k + 1.0
+        }
+        bind pl = pl + line + "\n"
+        bind p = p + 1.0
+    }
+    write_file(user_dir() + "/playlists.tsv", pl)
+    st_set("lib_dirty", 0.0)
+    return 0.0
+}
+
+fn settings_save() {
+    fs_mkdir(user_dir())
+    write_file(user_dir() + "/settings.tsv", "vol\t" + num_str(st_get("vol", 0.8)) + "\nshuffle\t" + num_str(st_get("shuffle", 0.0)) + "\nrepeat\t" + num_str(st_get("repeat", 0.0)) + "\nviz\t" + num_str(st_get("mp_mode", 0.0)) + "\nsort\t" + st_get("sort", "artist") + "\ndesc\t" + num_str(st_get("sort_desc", 0.0)) + "\nview\t" + st_get("view", "songs") + "\n")
+    return 0.0
+}
+
+fn lib_load() {
+    bind data = read_file(user_dir() + "/library.tsv")
+    bind lines = str_split(data, "\n")
+    bind k = 0.0
+    while k < len(lines) {
+        bind f = str_split(list_get(lines, k), "\t")
+        if len(f) >= 15.0 && !blank(list_get(f, 0.0)) {
+            bind path = list_get(f, 0.0)
+            bind t = [list_get(f, 1.0), list_get(f, 2.0), list_get(f, 3.0), list_get(f, 4.0), to_number(list_get(f, 5.0)), to_number(list_get(f, 6.0)), list_get(f, 7.0), list_get(f, 8.0), to_number(list_get(f, 9.0)), 0.0]
+            bind i = lib_add(path, t)
+            st_lset("L_added", i, to_number(list_get(f, 10.0)))
+            st_lset("L_plays", i, to_number(list_get(f, 11.0)))
+            st_lset("L_rating", i, to_number(list_get(f, 12.0)))
+            st_lset("L_cover", i, to_number(list_get(f, 13.0)))
+            st_lset("L_last", i, to_number(list_get(f, 14.0)))
+            if to_number(list_get(f, 13.0)) > 0.5 { st_set("acov:" + album_key(i), i) }
+        }
+        bind k = k + 1.0
+    }
+    # playlists
+    bind pl = str_split(read_file(user_dir() + "/playlists.tsv"), "\n")
+    bind p = 0.0
+    while p < len(pl) {
+        bind f = str_split(list_get(pl, p), "\t")
+        if len(f) >= 1.0 && !blank(list_get(f, 0.0)) {
+            bind id = st_llen("P_name")
+            st_lpush("P_name", list_get(f, 0.0))
+            bind q = 1.0
+            while q < len(f) {
+                bind sid = lib_index_of(list_get(f, q))
+                if sid >= 0.0 { st_lpush("P_items:" + num_str(id), sid) }
+                bind q = q + 1.0
+            }
+        }
+        bind p = p + 1.0
+    }
+    # settings
+    bind sl = str_split(read_file(user_dir() + "/settings.tsv"), "\n")
+    bind s = 0.0
+    while s < len(sl) {
+        bind f = str_split(list_get(sl, s), "\t")
+        if len(f) >= 2.0 {
+            bind nm = list_get(f, 0.0)
+            bind val = list_get(f, 1.0)
+            if same(nm, "vol") { st_set("vol", to_number(val)) }
+            if same(nm, "shuffle") { st_set("shuffle", to_number(val)) }
+            if same(nm, "repeat") { st_set("repeat", to_number(val)) }
+            if same(nm, "viz") { st_set("mp_mode", to_number(val)) }
+            if same(nm, "sort") { st_set("sort", val) }
+            if same(nm, "desc") { st_set("sort_desc", to_number(val)) }
+            if same(nm, "view") { st_set("view", val) }
+        }
+        bind s = s + 1.0
+    }
+    st_set("lib_dirty", 0.0)
+    return 0.0
+}
+
+# ---------- scanning (a few files per frame: the window stays live) ----------
+fn scan_add_folder(dir) {
+    st_lpush("scan_dirs", dir)
+    st_set("scan_total", st_get("scan_total", 0.0))
+    return 0.0
+}
+fn scan_add_file(path) {
+    st_lpush("scan_files", path)
+    st_set("scan_total", st_get("scan_total", 0.0) + 1.0)
+    return 0.0
+}
+fn scanning() { return st_llen("scan_dirs") > 0.5 || st_llen("scan_files") > 0.5 }
+
+fn scan_step() {
+    bind t0 = os_uptime()
+    while scanning() && os_uptime() - t0 < 0.012 {
+        if st_llen("scan_dirs") > 0.5 {
+            bind d = st_lget("scan_dirs", st_llen("scan_dirs") - 1.0)
+            st_ldel("scan_dirs", st_llen("scan_dirs") - 1.0)
+            bind items = fs_list(d)
+            bind k = 0.0
+            while k + 2.0 < len(items) + 0.5 {
+                bind nm = list_get(items, k)
+                bind full = fs_join(d, nm)
+                if list_get(items, k + 1.0) > 0.5 {
+                    if !str_starts_with(nm, ".") { st_lpush("scan_dirs", full) }
+                } else if is_audio(nm) {
+                    scan_add_file(full)
+                }
+                bind k = k + 3.0
+            }
+        } else {
+            bind f = st_lget("scan_files", 0.0)
+            st_ldel("scan_files", 0.0)
+            lib_scan_file(f)
+            st_set("scan_done", st_get("scan_done", 0.0) + 1.0)
+        }
+    }
+    if !scanning() && st_get("scan_total", 0.0) > 0.5 {
+        note("added " + num_str(st_get("scan_done", 0.0)) + " songs", C_GREEN)
+        st_set("scan_total", 0.0)
+        st_set("scan_done", 0.0)
+        lib_save()
+    }
+    return 0.0
+}
+
+# Rescan: every song's tags again; files that are gone leave the library
+fn rescan() {
+    bind i = 0.0
+    while i < lib_n() {
+        if !lib_gone(i) {
+            if blank(read_file_head_ok(st_lget("L_path", i))) {
+                st_lset("L_gone", i, 1.0)
+            } else {
+                scan_add_file(st_lget("L_path", i))
+            }
+        }
+        bind i = i + 1.0
+    }
+    st_set("groups_dirty", 1.0)
+    st_set("view_dirty", 1.0)
+    note("rescanning the library", C_BLUE)
+    return 0.0
+}
+# a cheap "is it still there": its folder still lists it
+fn read_file_head_ok(path) {
+    bind items = fs_list(fs_parent(path))
+    bind nm = fs_basename(path)
+    bind k = 0.0
+    while k < len(items) {
+        if same(list_get(items, k), nm) { return "ok" }
+        bind k = k + 3.0
+    }
+    return ""
+}
+
+fn add_files() {
+    bind p = dlg_open("Add songs to the library", "mp3,flac,ogg,wav", st_get("last_dir", ""))
+    if !blank(p) {
+        st_set("last_dir", fs_parent(p))
+        scan_add_file(p)
+    }
+    eat_click()
+    return 0.0
+}
+fn add_folder() {
+    bind d = dlg_folder("Add a folder of music (sub-folders too)", st_get("last_dir", ""))
+    if !blank(d) {
+        st_set("last_dir", d)
+        scan_add_folder(d)
+        note("scanning " + d, C_BLUE)
+    }
+    eat_click()
+    return 0.0
+}
+
+fn note(s, col) {
+    st_set("note", s)
+    st_set("note_col", col)
+    st_set("note_t", os_uptime())
+    return 0.0
+}
+
+# ---------- groups: artists, albums, genres ----------
+fn groups_rebuild() {
+    # forget the old maps
+    bind k = 0.0
+    while k < st_llen("grp_keys") {
+        st_del(st_lget("grp_keys", k))
+        bind k = k + 1.0
+    }
+    st_lclear("grp_keys")
+    bind kinds = ["R", "A", "G"]
+    bind c = 0.0
+    while c < 3.0 {
+        bind kk = list_get(kinds, c)
+        bind g = 0.0
+        while g < st_llen(kk + "_name") {
+            st_lclear(kk + "_tr:" + num_str(g))
+            bind g = g + 1.0
+        }
+        st_lclear(kk + "_name")
+        st_lclear(kk + "_sub")
+        st_lclear(kk + "_cover")
+        bind c = c + 1.0
+    }
+    # songs in album order first, so every group lists them in that order
+    bind order = sorted_songs("album_order", 0.0, "")
+    bind n = len(order)
+    bind j = 0.0
+    while j < n {
+        bind i = list_get(order, j)
+        group_put("R", str_lower(lib_artist(i)), lib_artist(i), "", i)
+        group_put("A", album_key(i), lib_album(i), lib_aart(i), i)
+        group_put("G", str_lower(lib_genre(i)), lib_genre(i), "", i)
+        bind j = j + 1.0
+    }
+    # names sorted (albums by artist, then name)
+    group_sort("R", false)
+    group_sort("A", true)
+    group_sort("G", false)
+    st_set("groups_dirty", 0.0)
+    return 0.0
+}
+
+fn group_put(kind, key, name, sub, i) {
+    bind mk = kind + "map:" + key
+    bind g = st_get(mk, 0.0) - 1.0
+    if g < 0.0 {
+        bind g = st_llen(kind + "_name")
+        st_set(mk, g + 1.0)
+        st_lpush("grp_keys", mk)
+        st_lpush(kind + "_name", name)
+        st_lpush(kind + "_sub", sub)
+        st_lpush(kind + "_cover", 0.0 - 1.0)
+    }
+    st_lpush(kind + "_tr:" + num_str(g), i)
+    if st_lget(kind + "_cover", g) < 0.0 && st_lget("L_cover", i) > 0.5 { st_lset(kind + "_cover", g, i) }
+    return g
+}
+
+# the display order of a kind's groups: store list kind + "_ord"
+fn group_sort(kind, by_sub) {
+    bind n = st_llen(kind + "_name")
+    st_lclear("ms_k")
+    st_lclear("ms_a")
+    bind g = 0.0
+    while g < n {
+        st_lpush("ms_a", g)
+        st_lpush("ms_k", str_key(st_lget(kind + "_name", g)))
+        bind g = g + 1.0
+    }
+    msort(n)
+    # albums: then by artist (a stable second pass keeps each artist's albums by name)
+    if by_sub {
+        st_lclear("ms_k")
+        bind k = 0.0
+        while k < n {
+            st_lpush("ms_k", str_key(st_lget(kind + "_sub", st_lget("ms_a", k))))
+            bind k = k + 1.0
+        }
+        msort(n)
+    }
+    st_lclear(kind + "_ord")
+    bind k = 0.0
+    while k < n {
+        st_lpush(kind + "_ord", st_lget("ms_a", k))
+        bind k = k + 1.0
+    }
+    return 0.0
+}
+
+# ---------- sorting (stable bottom-up merge sort over store lists) ----------
+# sorts the ids in "ms_a" by "ms_k" (the key of the id at the same position), ascending
+fn msort(n) {
+    # pair each id with its key so they move together
+    st_lclear("ms_b")
+    st_lclear("ms_kb")
+    bind k = 0.0
+    while k < n {
+        st_lpush("ms_b", 0.0)
+        st_lpush("ms_kb", 0.0)
+        bind k = k + 1.0
+    }
+    bind src = "ms_a"
+    bind srck = "ms_k"
+    bind dst = "ms_b"
+    bind dstk = "ms_kb"
+    bind width = 1.0
+    while width < n {
+        bind lo = 0.0
+        while lo < n {
+            bind mid = min(lo + width, n)
+            bind hi = min(lo + 2.0 * width, n)
+            bind a = lo
+            bind b = mid
+            bind o = lo
+            while o < hi {
+                bind take_a = a < mid && (b >= hi || st_lget(srck, a) <= st_lget(srck, b))
+                if take_a {
+                    st_lset(dst, o, st_lget(src, a))
+                    st_lset(dstk, o, st_lget(srck, a))
+                    bind a = a + 1.0
+                } else {
+                    st_lset(dst, o, st_lget(src, b))
+                    st_lset(dstk, o, st_lget(srck, b))
+                    bind b = b + 1.0
+                }
+                bind o = o + 1.0
+            }
+            bind lo = lo + 2.0 * width
+        }
+        bind tmp = src
+        bind src = dst
+        bind dst = tmp
+        bind tmp = srck
+        bind srck = dstk
+        bind dstk = tmp
+        bind width = width * 2.0
+    }
+    # the result is in `src`: make sure it ends up in ms_a
+    if same(src, "ms_b") {
+        bind k = 0.0
+        while k < n {
+            st_lset("ms_a", k, st_lget("ms_b", k))
+            bind k = k + 1.0
+        }
+    }
+    return 0.0
+}
+
+# the sort key of song i for a column
+fn col_key(col, i) {
+    if same(col, "title") { return str_key(lib_title(i)) }
+    if same(col, "artist") { return str_key(lib_artist(i)) }
+    if same(col, "album") { return str_key(lib_album(i)) }
+    if same(col, "genre") { return str_key(lib_genre(i)) }
+    if same(col, "year") { return to_number(st_lget("L_year", i)) }
+    if same(col, "dur") { return st_lget("L_dur", i) }
+    if same(col, "plays") { return st_lget("L_plays", i) }
+    if same(col, "rating") { return st_lget("L_rating", i) }
+    if same(col, "added") { return st_lget("L_added", i) }
+    if same(col, "last") { return st_lget("L_last", i) }
+    if same(col, "track") { return st_lget("L_disc", i) * 1000.0 + st_lget("L_track", i) }
+    if same(col, "aart") { return str_key(lib_aart(i)) }
+    return 0.0
+}
+
+# one stable pass by `col` over the ids in ms_a (n of them)
+fn sort_pass(col, desc, n) {
+    st_lclear("ms_k")
+    bind k = 0.0
+    while k < n {
+        bind v = col_key(col, st_lget("ms_a", k))
+        st_lpush("ms_k", choose(desc, 0.0 - v, v))
+        bind k = k + 1.0
+    }
+    msort(n)
+    return 0.0
+}
+
+# the songs (not removed, matching the search) in an order: a column, or "album_order"
+# (album artist, album, disc, track -- the order a collection is read in)
+fn sorted_songs(col, desc, query) {
+    st_lclear("ms_a")
+    bind n = 0.0
+    bind i = 0.0
+    while i < lib_n() {
+        if !lib_gone(i) && matches(i, query) {
+            st_lpush("ms_a", i)
+            bind n = n + 1.0
+        }
+        bind i = i + 1.0
+    }
+    if same(col, "album_order") || same(col, "artist") {
+        # stable passes, least important first
+        sort_pass("track", false, n)
+        sort_pass("album", false, n)
+        if same(col, "artist") { sort_pass("artist", desc > 0.5, n) } else { sort_pass("aart", false, n) }
+    } else if same(col, "album") {
+        sort_pass("track", false, n)
+        sort_pass("album", desc > 0.5, n)
+    } else {
+        sort_pass("title", false, n)
+        sort_pass(col, desc > 0.5, n)
+    }
+    bind out = []
+    bind k = 0.0
+    while k < n {
+        bind out = list_push(out, st_lget("ms_a", k))
+        bind k = k + 1.0
+    }
+    return out
+}
+
+fn matches(i, query) {
+    if blank(query) { return true }
+    bind q = str_lower(query)
+    return str_contains(str_lower(lib_title(i)), q) || str_contains(str_lower(lib_artist(i)), q) || str_contains(str_lower(lib_album(i)), q) || str_contains(str_lower(lib_genre(i)), q)
+}
+
+# ---------- views ----------
+# "songs" "artists" "albums" "genres" "now" "pl:<n>" "smart:recent" "smart:most" "smart:top"
+fn view() { return st_get("view", "songs") }
+
+# the song list the current view shows (cached until something changes): store list "V"
+fn view_rows() {
+    if st_get("view_dirty", 1.0) < 0.5 { return 0.0 }
+    st_lclear("V")
+    bind v = view()
+    bind q = st_get("query", "")
+    bind rows = []
+    if same(v, "songs") {
+        bind rows = sorted_songs(st_get("sort", "artist"), st_get("sort_desc", 0.0), q)
+    } else if same(v, "artists") || same(v, "genres") || same(v, "albums") {
+        bind kind = choose(same(v, "artists"), "R", choose(same(v, "genres"), "G", "A"))
+        bind g = st_get("grp_sel:" + kind, 0.0 - 1.0)
+        if g >= 0.0 {
+            bind key = kind + "_tr:" + num_str(g)
+            bind k = 0.0
+            while k < st_llen(key) {
+                bind i = st_lget(key, k)
+                if !lib_gone(i) && matches(i, q) { bind rows = list_push(rows, i) }
+                bind k = k + 1.0
+            }
+        }
+    } else if str_starts_with(v, "pl:") {
+        bind key = "P_items:" + str_slice(v, 3.0, str_len(v) - 3.0)
+        bind k = 0.0
+        while k < st_llen(key) {
+            bind i = st_lget(key, k)
+            if !lib_gone(i) && matches(i, q) { bind rows = list_push(rows, i) }
+            bind k = k + 1.0
+        }
+    } else if same(v, "smart:recent") {
+        bind all = sorted_songs("added", 1.0, q)
+        bind rows = smart_take(all, 100.0, "")
+    } else if same(v, "smart:most") {
+        bind all = sorted_songs("plays", 1.0, q)
+        bind rows = smart_take(all, 100.0, "plays")
+    } else if same(v, "smart:top") {
+        bind all = sorted_songs("rating", 1.0, q)
+        bind rows = smart_take(all, 200.0, "rating")
+    } else if same(v, "now") {
+        bind rows = []
+    }
+    bind k = 0.0
+    while k < len(rows) {
+        st_lpush("V", list_get(rows, k))
+        bind k = k + 1.0
+    }
+    st_set("view_dirty", 0.0)
+    # keep the selection in range
+    if st_get("sel", 0.0) >= st_llen("V") { st_set("sel", max(0.0, st_llen("V") - 1.0)) }
+    return 0.0
+}
+
+# the first `n` songs that have a non-zero `field` ("" = any)
+fn smart_take(all, n, field) {
+    bind out = []
+    bind k = 0.0
+    while k < len(all) && len(out) < n {
+        bind i = list_get(all, k)
+        if blank(field) || st_lget("L_" + field, i) > 0.5 { bind out = list_push(out, i) }
+        bind k = k + 1.0
+    }
+    return out
+}
+
+fn set_view(v) {
+    st_set("view", v)
+    st_set("album_open", 0.0)
+    st_set("view_dirty", 1.0)
+    st_set("sel", 0.0)
+    st_set("scroll", 0.0)
+    st_set("focus", "list")
+    settings_save()
+    return 0.0
+}
+
+# ---------- playback ----------
+# The queue: store list "Q" of song ids, "qpos" the playing one.
+fn play_list_from(start) {
+    st_lclear("Q")
+    bind k = 0.0
+    while k < st_llen("V") {
+        st_lpush("Q", st_lget("V", k))
+        bind k = k + 1.0
+    }
+    st_set("qpos", start)
+    if st_get("shuffle", 0.0) > 0.5 { shuffle_queue() }
+    play_at(st_get("qpos", 0.0))
+    return 0.0
+}
+
+fn shuffle_queue() {
+    bind n = st_llen("Q")
+    if n < 1.5 { return 0.0 }
+    # the playing song first, the rest in a random order (Fisher-Yates)
+    bind cur = st_lget("Q", st_get("qpos", 0.0))
+    st_lset("Q", st_get("qpos", 0.0), st_lget("Q", 0.0))
+    st_lset("Q", 0.0, cur)
+    bind k = n - 1.0
+    while k > 1.0 {
+        bind j = 1.0 + floor(rand() * k)
+        bind tmp = st_lget("Q", k)
+        st_lset("Q", k, st_lget("Q", j))
+        st_lset("Q", j, tmp)
+        bind k = k - 1.0
+    }
+    st_set("qpos", 0.0)
+    return 0.0
+}
+
+fn cur_song() {
+    if st_get("qpos", 0.0 - 1.0) < 0.0 || st_get("qpos", 0.0) >= st_llen("Q") { return 0.0 - 1.0 }
+    return st_lget("Q", st_get("qpos", 0.0))
+}
+
+fn play_at(qp) {
+    if qp < 0.0 || qp >= st_llen("Q") { return stop_play() }
+    st_set("qpos", qp)
+    bind i = st_lget("Q", qp)
+    # decoding takes a moment for a long FLAC: say so this frame, load next frame
+    st_set("load_pending", i)
+    st_set("state", "loading")
+    return 0.0
+}
+
+fn load_step() {
+    bind i = st_get("load_pending", 0.0 - 1.0)
+    if i < 0.0 { return 0.0 }
+    # the "Loading" frame has been shown once
+    if st_get("load_shown", 0.0) < 0.5 {
+        st_set("load_shown", 1.0)
+        return 0.0
+    }
+    st_set("load_shown", 0.0)
+    st_set("load_pending", 0.0 - 1.0)
+    bind path = st_lget("L_path", i)
+    bind m = music_load(path)
+    if m < 0.0 {
+        note("could not play " + fs_basename(path) + " (the file is gone, or not MP3 / FLAC / Ogg / WAV)", C_RED)
+        st_set("state", "stop")
+        st_set("skip_bad", st_get("skip_bad", 0.0) + 1.0)
+        # a run of broken files must not spin: give up after a few
+        if st_get("skip_bad", 0.0) < 4.5 { return next_song(false) }
+        return 0.0
+    }
+    st_set("skip_bad", 0.0)
+    music_volume(st_get("vol", 0.8))
+    if st_get("repeat", 0.0) > 1.5 { music_play(m) } else { music_play_once(m) }
+    st_set("mp_id", m)
+    st_set("mp_dur", music_duration(m))
+    st_set("state", "play")
+    st_set("play_t0", os_uptime())
+    st_set("counted", 0.0)
+    st_set("mp_lvl", [])
+    st_set("mp_pk", [])
+    # Up Next / the LCD follow; the table shows the playing row
+    return 0.0
+}
+
+fn toggle_play() {
+    bind s = st_get("state", "stop")
+    if same(s, "play") {
+        music_pause()
+        st_set("state", "pause")
+    } else if same(s, "pause") {
+        music_pause()
+        st_set("state", "play")
+    } else if cur_song() >= 0.0 {
+        play_at(st_get("qpos", 0.0))
+    } else if st_llen("V") > 0.5 {
+        play_list_from(st_get("sel", 0.0))
+    }
+    return 0.0
+}
+
+fn stop_play() {
+    music_stop()
+    st_set("state", "stop")
+    return 0.0
+}
+
+# count a play once a song has sounded half its length (or 4 minutes)
+fn count_play() {
+    bind i = cur_song()
+    if i < 0.0 || st_get("counted", 0.0) > 0.5 { return 0.0 }
+    bind d = max(1.0, st_get("mp_dur", 0.0))
+    if music_pos() >= min(d * 0.5, 240.0) {
+        st_lset("L_plays", i, st_lget("L_plays", i) + 1.0)
+        st_lset("L_last", i, os_time())
+        st_set("counted", 1.0)
+        st_set("lib_dirty", 1.0)
+    }
+    return 0.0
+}
+
+fn next_song(user) {
+    bind n = st_llen("Q")
+    if n < 0.5 { return stop_play() }
+    bind qp = st_get("qpos", 0.0) + 1.0
+    if qp >= n {
+        if st_get("repeat", 0.0) > 0.5 || user {
+            bind qp = 0.0
+            if st_get("shuffle", 0.0) > 0.5 { shuffle_queue() }
+        } else {
+            st_set("qpos", n - 1.0)
+            return stop_play()
+        }
+    }
+    return play_at(qp)
+}
+
+fn prev_song() {
+    # past 3 s: back to the start of this song, else the one before
+    if same(st_get("state", "stop"), "play") && music_pos() > 3.0 {
+        music_seek(0.0)
+        return 0.0
+    }
+    return play_at(max(0.0, st_get("qpos", 0.0) - 1.0))
+}
+
+fn seek_to(secs) {
+    if same(st_get("state", "stop"), "stop") { return 0.0 }
+    music_seek(clampf(secs, 0.0, st_get("mp_dur", 0.0) - 0.05))
+    return 0.0
+}
+
+fn set_volume(v) {
+    st_set("vol", clampf(v, 0.0, 1.0))
+    music_volume(st_get("vol", 0.8))
+    return 0.0
+}
+
+# the end of a song: on to the next (repeat one loops in the kernel)
+fn playback_tick() {
+    if same(st_get("state", "stop"), "play") {
+        count_play()
+        if !music_playing() && os_uptime() - st_get("play_t0", 0.0) > 0.5 {
+            next_song(false)
+        }
+    }
+    return 0.0
+}
+
+# Play Next / Add to Up Next
+fn queue_insert(i, after_current) {
+    if st_llen("Q") < 0.5 {
+        st_lpush("Q", i)
+        st_set("qpos", 0.0)
+        return play_at(0.0)
+    }
+    if after_current {
+        # rebuild with i after qpos
+        bind keep = []
+        bind k = 0.0
+        while k < st_llen("Q") {
+            bind keep = list_push(keep, st_lget("Q", k))
+            if k == st_get("qpos", 0.0) { bind keep = list_push(keep, i) }
+            bind k = k + 1.0
+        }
+        st_lclear("Q")
+        bind k = 0.0
+        while k < len(keep) {
+            st_lpush("Q", list_get(keep, k))
+            bind k = k + 1.0
+        }
+    } else {
+        st_lpush("Q", i)
+    }
+    note(choose(after_current, "plays next: ", "added to Up Next: ") + lib_title(i), C_GREEN)
+    return 0.0
+}
+
+# ---------- playlists ----------
+fn pl_new(name) {
+    bind id = st_llen("P_name")
+    st_lpush("P_name", choose(blank(name), "Playlist " + num_str(id + 1.0), name))
+    st_set("lib_dirty", 1.0)
+    return id
+}
+fn pl_add(p, i) {
+    st_lpush("P_items:" + num_str(p), i)
+    st_set("lib_dirty", 1.0)
+    st_set("view_dirty", 1.0)
+    return 0.0
+}
+fn pl_delete(p) {
+    # move the later playlists down one
+    bind n = st_llen("P_name")
+    bind k = p
+    while k + 1.0 < n {
+        st_lset("P_name", k, st_lget("P_name", k + 1.0))
+        st_lclear("P_items:" + num_str(k))
+        bind src = "P_items:" + num_str(k + 1.0)
+        bind j = 0.0
+        while j < st_llen(src) {
+            st_lpush("P_items:" + num_str(k), st_lget(src, j))
+            bind j = j + 1.0
+        }
+        bind k = k + 1.0
+    }
+    st_lclear("P_items:" + num_str(n - 1.0))
+    st_ldel("P_name", n - 1.0)
+    st_set("lib_dirty", 1.0)
+    set_view("songs")
+    return 0.0
+}
+# move row `r` of the playlist view by `d` (Alt+Up / Alt+Down)
+fn pl_move(r, d) {
+    bind v = view()
+    if !str_starts_with(v, "pl:") || !blank(st_get("query", "")) { return 0.0 }
+    bind key = "P_items:" + str_slice(v, 3.0, str_len(v) - 3.0)
+    bind dest = r + d
+    if r < 0.0 || dest < 0.0 || dest >= st_llen(key) { return 0.0 }
+    bind a = st_lget(key, r)
+    st_lset(key, r, st_lget(key, dest))
+    st_lset(key, dest, a)
+    st_set("sel", dest)
+    st_set("lib_dirty", 1.0)
+    st_set("view_dirty", 1.0)
+    return 0.0
+}
+fn pl_remove_row(r) {
+    bind v = view()
+    bind key = "P_items:" + str_slice(v, 3.0, str_len(v) - 3.0)
+    if r >= 0.0 && r < st_llen(key) {
+        st_ldel(key, r)
+        st_set("lib_dirty", 1.0)
+        st_set("view_dirty", 1.0)
+    }
+    return 0.0
+}
+
+# ---------- text input (search box, playlist name) ----------
+# a character that may go into a text field: not a control character (Ctrl+F arrives as one)
+fn typable(ch) {
+    bind ctl = st_get("ctl_chars", "")
+    if blank(ctl) {
+        bind ctl = url_decode("%00%01%02%03%04%05%06%07%08%09%0A%0B%0C%0D%0E%0F%10%11%12%13%14%15%16%17%18%19%1A%1B%1C%1D%1E%1F%7F")
+        st_set("ctl_chars", ctl)
+    }
+    return str_find(ctl, ch) < 0.0
+}
+
+# typed text goes to the field with the focus; Backspace, Ctrl+V paste, Esc clears
+fn field_keys(key) {
+    bind s = st_get(key, "")
+    bind typed = text_poll()
+    if !ctrl() {
+        bind k = 0.0
+        while k < str_len(typed) {
+            bind ch = str_slice(typed, k, 1.0)
+            if typable(ch) { bind s = s + ch }
+            bind k = k + 1.0
+        }
+    }
+    if key_pressed("backspace") && str_len(s) > 0.0 { bind s = str_slice(s, 0.0, str_len(s) - 1.0) }
+    if ctrl() && key_pressed("v") { bind s = s + str_replace(str_replace(clipboard_get(), "\n", " "), "\r", "") }
+    if ctrl() && key_pressed("a") { bind s = "" }
+    if !same(s, st_get(key, "")) {
+        st_set(key, s)
+        return 1.0
+    }
+    return 0.0
+}
+
+fn text_field(x, y, w, h, key, hint, focused) {
+    px_rect(x, y, w, h, C_DEEP)
+    px_outline(x, y, w, h, choose(focused, key_blue(), C_LINE), 0.9)
+    if focused { ds_brackets(x, y, w, h, 4.0, key_blue()) }
+    bind s = st_get(key, "")
+    if blank(s) {
+        # the hint shows while the field is empty, focused or not (the caret blinks before it)
+        txt_fit(x + 12.0, y + (h - 13.0) / 2.0 - 1.0, 13.0, w - 20.0, C_DIM, hint)
+        if focused && floor(os_uptime() * 2.0) - floor(os_uptime()) * 2.0 < 0.5 { px_vline(x + 9.0, y + 5.0, h - 10.0, C_STRONG) }
+    } else {
+        bind shown = s
+        while txt_w(13.0, shown) > w - 20.0 && str_len(shown) > 0.0 { bind shown = str_slice(shown, 1.0, str_len(shown) - 1.0) }
+        txt(x + 8.0, y + (h - 13.0) / 2.0 - 1.0, 13.0, C_STRONG, shown)
+        if focused && floor(os_uptime() * 2.0) - floor(os_uptime()) * 2.0 < 0.5 {
+            px_vline(x + 9.0 + txt_w(13.0, shown), y + 5.0, h - 10.0, C_STRONG)
+        }
+    }
+    return clicked(x, y, w, h)
+}
+
+# ---------- the context menu ----------
+fn menu_open(items, x, y) {
+    st_set("cm_items", items)
+    st_set("cm_x", x)
+    st_set("cm_y", y)
+    st_set("cm_on", 1.0)
+    st_set("cm_sel", 0.0)
+    return 0.0
+}
+
+# items "Label|action"; returns the action picked this frame, or ""
+fn menu_draw(ww, hh) {
+    if st_get("cm_on", 0.0) < 0.5 { return "" }
+    bind items = st_get("cm_items", [])
+    bind n = len(items)
+    bind w = 240.0
+    bind h = n * 24.0 + 8.0
+    bind x = min(st_get("cm_x", 0.0), ww - w - 4.0)
+    bind y = min(st_get("cm_y", 0.0), hh - h - 4.0)
+    px_rect(x + 3.0, y + 3.0, w, h, 0.0, 0.35)
+    px_rect(x, y, w, h, C_POPUP)
+    px_outline(x, y, w, h, C_POPUP_LINE, 1.0)
+    ds_brackets(x, y, w, h, 6.0, key_blue())
+    bind picked = ""
+    bind k = 0.0
+    while k < n {
+        bind it = str_split(list_get(items, k), "|")
+        bind ry = y + 4.0 + k * 24.0
+        bind hot = mxy_in(x, ry, w, 24.0) || st_get("cm_sel", 0.0) == k
+        if hot { px_rect(x + 2.0, ry, w - 4.0, 24.0, C_SEL_ROW) }
+        txt_fit(x + 12.0, ry + 4.0, 13.0, w - 24.0, choose(hot, C_STRONG, C_TEXT), list_get(it, 0.0))
+        if clicked(x, ry, w, 24.0) { bind picked = list_get(it, 1.0) }
+        bind k = k + 1.0
+    }
+    # keyboard
+    if key_pressed("down") { st_set("cm_sel", min(n - 1.0, st_get("cm_sel", 0.0) + 1.0)) }
+    if key_pressed("up") { st_set("cm_sel", max(0.0, st_get("cm_sel", 0.0) - 1.0)) }
+    if key_pressed("enter") { bind picked = list_get(str_split(list_get(items, st_get("cm_sel", 0.0)), "|"), 1.0) }
+    bind away = st_get("click", 0.0) > 0.5 && !mxy_in(x, y, w, h)
+    if !blank(picked) || key_pressed("escape") || away {
+        st_set("cm_on", 0.0)
+        eat_click()
+        st_set("esc_eaten", 1.0)
+    }
+    return picked
+}
+
+# the menu for the selected song (row r of the view)
+fn song_menu(r, x, y) {
+    bind items = ["Play|play", "Play Next|next", "Add to Up Next|upnext"]
+    bind p = 0.0
+    while p < st_llen("P_name") && p < 8.0 {
+        bind items = list_push(items, "Add to " + st_lget("P_name", p) + "|addpl:" + num_str(p))
+        bind p = p + 1.0
+    }
+    bind items = list_push(items, "Add to a new playlist|addnew")
+    bind items = list_push(items, "Rate: no stars|rate:0")
+    bind items = list_push(items, "Rate: 3 stars|rate:3")
+    bind items = list_push(items, "Rate: 5 stars|rate:5")
+    if str_starts_with(view(), "pl:") { bind items = list_push(items, "Remove from this playlist|plrm") } else { bind items = list_push(items, "Remove from library|librm") }
+    st_set("cm_row", r)
+    return menu_open(items, x, y)
+}
+
+fn menu_act(a) {
+    if blank(a) { return 0.0 }
+    bind r = st_get("cm_row", st_get("sel", 0.0))
+    bind i = st_lget("V", r)
+    if same(a, "play") { return play_list_from(r) }
+    if same(a, "next") { return queue_insert(i, true) }
+    if same(a, "upnext") { return queue_insert(i, false) }
+    if str_starts_with(a, "addpl:") {
+        bind p = to_number(str_slice(a, 6.0, str_len(a) - 6.0))
+        pl_add(p, i)
+        return note("added to " + st_lget("P_name", p), C_GREEN)
+    }
+    if same(a, "addnew") {
+        bind p = pl_new("")
+        pl_add(p, i)
+        return note("made " + st_lget("P_name", p), C_GREEN)
+    }
+    if str_starts_with(a, "rate:") {
+        st_lset("L_rating", i, to_number(str_slice(a, 5.0, 1.0)))
+        st_set("lib_dirty", 1.0)
+        return 0.0
+    }
+    if same(a, "plrm") { return pl_remove_row(r) }
+    if same(a, "librm") {
+        st_lset("L_gone", i, 1.0)
+        st_set("lib_dirty", 1.0)
+        st_set("groups_dirty", 1.0)
+        st_set("view_dirty", 1.0)
+        return note("removed " + lib_title(i) + " from the library (the file stays)", C_ORANGE)
+    }
+    if str_starts_with(a, "pldel:") { return pl_delete(to_number(str_slice(a, 6.0, str_len(a) - 6.0))) }
+    if str_starts_with(a, "plren:") {
+        st_set("pl_edit", to_number(str_slice(a, 6.0, str_len(a) - 6.0)))
+        st_set("pl_name", st_lget("P_name", st_get("pl_edit", 0.0)))
+        st_set("focus", "plname")
+        return 0.0
+    }
+    return 0.0
+}
+
+# ---------- covers ----------
+fn draw_cover(i, x, y, s) {
+    # one cover file per album (the first song that carried a picture): the others use it
+    bind ci = i
+    if ci >= 0.0 && st_lget("L_cover", ci) < 0.5 { bind ci = st_get("acov:" + album_key(i), 0.0 - 1.0) }
+    if ci >= 0.0 && st_lget("L_cover", ci) > 0.5 {
+        px_rect(x, y, s, s, C_DEEP)
+        if px_image(cover_path(ci), x, y, s, s) { return 0.0 }
+    }
+    # no picture: a tile in a colour of its album, the album's initial on it
+    bind name = choose(i >= 0.0, lib_album(i), "")
+    bind col = list_get(ACCENTS, floor(str_key(name) / 7.0) - floor(str_key(name) / 49.0) * 7.0)
+    px_rect(x, y, s, s, cmix(col, C_DEEP, 0.72))
+    px_hatch(x + 1.0, y + 1.0, s - 2.0, s - 2.0, col, 45.0, max(4.0, s / 14.0), 0.18)
+    px_outline(x, y, s, s, cmix(col, C_DEEP, 0.3), 0.9)
+    ds_brackets(x, y, s, s, max(4.0, s * 0.08), col)
+    bind ini = str_upper(str_slice(name, 0.0, 1.0))
+    if blank(ini) { bind ini = "?" }
+    bind fs = max(12.0, s * 0.42)
+    txt_c(x + s / 2.0, y + s / 2.0 - fs * 0.62, fs, cmix(col, 16777215.0, 0.35), ini)
+    return 0.0
+}
+
+# ---------- the visualizer (the desktop's Now Playing, ported) ----------
+fn mp_ramp(t) {
+    bind f = max(0.0, min(0.999, t)) * 6.0
+    bind k = floor(f)
+    return cmix(list_get(ACCENTS, k), list_get(ACCENTS, k + 1.0), f - k)
+}
+
+fn mp_levels() {
+    bind n = MP_BANDS
+    bind live = same(st_get("state", "stop"), "play")
+    bind raw = []
+    if live { bind raw = music_fft_groups(st_get("mp_id", 0.0 - 1.0), 1024.0, n) }
+    bind old = st_get("mp_lvl", [])
+    bind opk = st_get("mp_pk", [])
+    bind out = []
+    bind pks = []
+    bind i = 0.0
+    while i < n {
+        bind v = 0.0
+        if i < len(raw) {
+            bind db = 20.0 * log10(list_get(raw, i) + 0.00001) + i / n * 14.0
+            bind v = max(0.0, min(1.0, (db + 64.0) / 54.0))
+        }
+        bind o = choose(i < len(old), list_get(old, i), 0.0)
+        bind lv = max(v, o * 0.84)
+        bind pk = max(lv, choose(i < len(opk), list_get(opk, i), 0.0) - 0.014)
+        bind out = list_push(out, lv)
+        bind pks = list_push(pks, pk)
+        bind i = i + 1.0
+    }
+    st_set("mp_lvl", out)
+    st_set("mp_pk", pks)
+    return out
+}
+
+fn mp_viz_ring(vx, vy, vw, vh, lv, pks) {
+    bind n = len(lv)
+    bind cx = vx + vw / 2.0
+    bind cy = vy + vh / 2.0
+    bind rmax = min(vw, vh) / 2.0 - 10.0
+    bind r0 = rmax * 0.40
+    bind bass = (list_get(lv, 0.0) + list_get(lv, 1.0) + list_get(lv, 2.0) + list_get(lv, 3.0)) / 4.0
+    px_disc(cx, cy, r0 + 10.0 + bass * rmax * 0.35, C_BLUE, 0.10)
+    px_disc(cx, cy, r0 + 4.0 + bass * rmax * 0.18, C_BLUE, 0.14)
+    bind i = 0.0
+    while i < n {
+        bind v = list_get(lv, i)
+        bind col = mp_ramp(i / n)
+        bind ln = 3.0 + v * (rmax - r0)
+        bind pl = list_get(pks, i) * (rmax - r0)
+        bind side = 0.0
+        while side < 2.0 {
+            bind ang = 0.0 - 1.5707963 + choose(side < 0.5, 1.0, 0.0 - 1.0) * (i + 0.5) / n * 3.1415926
+            bind dx = cos(ang)
+            bind dy = sin(ang)
+            bind ox = 0.0 - dy
+            bind oy = dx
+            bind x0 = cx + dx * (r0 + 3.0)
+            bind y0 = cy + dy * (r0 + 3.0)
+            bind x1 = cx + dx * (r0 + 3.0 + ln)
+            bind y1 = cy + dy * (r0 + 3.0 + ln)
+            px_line(x0 - ox, y0 - oy, x1 - ox, y1 - oy, col)
+            px_line(x0, y0, x1, y1, col)
+            px_line(x0 + ox, y0 + oy, x1 + ox, y1 + oy, col)
+            px_disc(cx + dx * (r0 + 7.0 + pl), cy + dy * (r0 + 7.0 + pl), 1.6, col, 0.9)
+            bind side = side + 1.0
+        }
+        bind i = i + 1.0
+    }
+    px_disc(cx, cy, r0, C_DEEP)
+    px_ring(cx, cy, r0, cmix(C_BLUE, C_DEEP, 0.3))
+    bind pts = music_wave(st_get("mp_id", 0.0 - 1.0), 40.0)
+    if same(st_get("state", "stop"), "play") && len(pts) > 1.5 {
+        bind wspan = r0 * 1.5
+        bind amp = r0 * 0.55
+        bind j = 1.0
+        while j < len(pts) {
+            bind xa = cx - wspan / 2.0 + (j - 1.0) / (len(pts) - 1.0) * wspan
+            bind xb = cx - wspan / 2.0 + j / (len(pts) - 1.0) * wspan
+            px_line(xa, cy - list_get(pts, j - 1.0) * amp, xb, cy - list_get(pts, j) * amp, C_STRONG, 0.85)
+            bind j = j + 1.0
+        }
+    } else {
+        px_hline(cx - r0 * 0.75, cy, r0 * 1.5, C_DIM)
+    }
+    return 0.0
+}
+
+fn mp_viz_bars(vx, vy, vw, vh, lv, pks) {
+    bind n = len(lv)
+    bind bw = (vw - 24.0) / n
+    bind base = vy + floor(vh * 0.74)
+    bind hmax = vh * 0.66
+    px_hline(vx + 12.0, base + 1.0, vw - 24.0, C_LINE)
+    bind i = 0.0
+    while i < n {
+        bind v = list_get(lv, i)
+        bind bx = vx + 12.0 + i * bw
+        bind bh = max(2.0, v * hmax)
+        bind col = mp_ramp(i / n)
+        px_rrect(bx + 1.0, base - bh, max(1.0, bw - 2.0), bh, 2.0, col)
+        px_rrect(bx + 1.0, base - bh, max(1.0, bw - 2.0), min(bh, 6.0), 2.0, cmix(col, 16119285.0, 0.45))
+        px_rect(bx + 1.0, base + 3.0, max(1.0, bw - 2.0), bh * 0.28, col, 0.18)
+        px_rect(bx + 1.0, base - list_get(pks, i) * hmax - 4.0, max(1.0, bw - 2.0), 2.0, C_STRONG, 0.9)
+        bind i = i + 1.0
+    }
+    return 0.0
+}
+
+fn mp_viz_scope(vx, vy, vw, vh, lv) {
+    bind n = len(lv)
+    bind bw = (vw - 24.0) / n
+    bind i = 0.0
+    while i < n {
+        bind bh = list_get(lv, i) * vh * 0.8
+        px_rect(vx + 12.0 + i * bw, vy + vh - 8.0 - bh, max(1.0, bw - 1.0), bh, mp_ramp(i / n), 0.16)
+        bind i = i + 1.0
+    }
+    bind cy = vy + vh / 2.0
+    px_hline(vx + 12.0, cy, vw - 24.0, C_LINE)
+    bind pts = music_wave(st_get("mp_id", 0.0 - 1.0), 160.0)
+    if !same(st_get("state", "stop"), "play") || len(pts) < 1.5 { return 0.0 }
+    bind amp = vh * 0.42
+    bind j = 1.0
+    while j < len(pts) {
+        bind xa = vx + 12.0 + (j - 1.0) / (len(pts) - 1.0) * (vw - 24.0)
+        bind xb = vx + 12.0 + j / (len(pts) - 1.0) * (vw - 24.0)
+        bind ya = cy - list_get(pts, j - 1.0) * amp
+        bind yb = cy - list_get(pts, j) * amp
+        bind col = mp_ramp(j / len(pts))
+        px_line(xa, ya - 2.0, xb, yb - 2.0, col, 0.25)
+        px_line(xa, ya + 2.0, xb, yb + 2.0, col, 0.25)
+        px_line(xa, ya, xb, yb, col)
+        bind j = j + 1.0
+    }
+    return 0.0
+}
+
+fn viz_cycle() {
+    st_set("mp_mode", floor(st_get("mp_mode", 0.0) + 1.0) - floor((st_get("mp_mode", 0.0) + 1.0) / 3.0) * 3.0)
+    settings_save()
+    return 0.0
+}
+
+fn draw_viz(vx, vy, vw, vh, lv) {
+    px_rect(vx, vy, vw, vh, C_ARR_BG)
+    bind pks = st_get("mp_pk", [])
+    px_clip(vx, vy, vw, vh)
+    bind mode = st_get("mp_mode", 0.0)
+    if mode < 0.5 { mp_viz_ring(vx, vy, vw, vh, lv, pks) } else if mode < 1.5 { mp_viz_bars(vx, vy, vw, vh, lv, pks) } else { mp_viz_scope(vx, vy, vw, vh, lv) }
+    px_unclip()
+    px_outline(vx, vy, vw, vh, C_LINE, 0.9)
+    ds_brackets(vx, vy, vw, vh, 10.0, cmix(C_BLUE, C_DEEP, 0.4))
+    txt_r(vx + vw - 12.0, vy + 10.0, 12.0, C_DIM, list_get(MP_MODES, mode) + "  (V or click)")
+    return clicked(vx, vy, vw, vh)
+}
+
+# ---------- the head: transport, LCD, volume, search ----------
+fn draw_head(ww, lv) {
+    bind y = TOP_Y
+    px_rect(0.0, y, ww, HEAD_H, C_DEEP)
+    px_hline(0.0, y + HEAD_H - 1.0, ww, C_LINE)
+    # the ROYGBIV key rule
+    bind sw = floor(ww / 7.0)
+    bind k = 0.0
+    while k < 7.0 {
+        px_rect(k * sw, y, sw - 1.0, 2.0, list_get(ACCENTS, k))
+        bind k = k + 1.0
+    }
+    # transport
+    bind cy = y + HEAD_H / 2.0
+    bind bx = 18.0
+    if round_btn(bx, cy, 16.0, "prev") { prev_song() }
+    if round_btn(bx + 44.0, cy, 21.0, choose(same(st_get("state", "stop"), "play"), "pause", "play")) { toggle_play() }
+    if round_btn(bx + 94.0, cy, 16.0, "next") { next_song(true) }
+    # volume
+    bind vx = bx + 128.0
+    glyph_speaker(vx, cy, C_TEXT, st_get("vol", 0.8))
+    bind sx = vx + 26.0
+    bind sw2 = 96.0
+    px_rect(sx, cy - 2.0, sw2, 4.0, C_LINE)
+    px_rect(sx, cy - 2.0, sw2 * st_get("vol", 0.8), 4.0, C_BLUE)
+    px_disc(sx + sw2 * st_get("vol", 0.8), cy, 6.0, C_STRONG)
+    if st_get("down", 0.0) > 0.5 && mxy_in(sx - 6.0, cy - 10.0, sw2 + 12.0, 20.0) {
+        set_volume((st_get("mx", 0.0) - sx) / sw2)
+        st_set("vol_dirty", 1.0)
+    }
+    # the LCD
+    bind lw = clampf(ww * 0.42, 360.0, 640.0)
+    bind lx = floor((ww - lw) / 2.0)
+    bind ly = y + 8.0
+    bind lh = HEAD_H - 16.0
+    px_rect(lx, ly, lw, lh, C_ARR_BG)
+    # a faint spectrum behind the text
+    bind n = len(lv)
+    bind bw = (lw - 8.0) / max(1.0, n)
+    bind i = 0.0
+    while i < n {
+        bind bh = list_get(lv, i) * (lh - 6.0)
+        px_rect(lx + 4.0 + i * bw, ly + lh - 3.0 - bh, max(1.0, bw - 1.0), bh, mp_ramp(i / n), 0.14)
+        bind i = i + 1.0
+    }
+    px_outline(lx, ly, lw, lh, C_LINE, 0.9)
+    ds_brackets(lx, ly, lw, lh, 6.0, cmix(C_BLUE, C_DEEP, 0.3))
+    bind song = cur_song()
+    if song >= 0.0 {
+        draw_cover(song, lx + 4.0, ly + 4.0, lh - 8.0)
+        bind tx = lx + lh + 4.0
+        bind tw = lw - lh - 14.0
+        if same(st_get("state", "stop"), "loading") {
+            txt_c(tx + tw / 2.0, ly + 6.0, 14.0, C_YELLOW, "Loading " + fit(14.0, tw - 80.0, lib_title(song)) + "...")
+        } else {
+            txt_c(tx + tw / 2.0, ly + 5.0, 14.0, C_STRONG, fit(14.0, tw, lib_title(song)))
+        }
+        txt_c(tx + tw / 2.0, ly + 22.0, 12.0, C_DIM, fit(12.0, tw, lib_artist(song) + "  -  " + lib_album(song)))
+        # seek bar with times
+        bind dur = max(0.001, st_get("mp_dur", 0.0))
+        bind pos = choose(same(st_get("state", "stop"), "stop"), 0.0, music_pos())
+        bind frac = clampf(pos / dur, 0.0, 1.0)
+        bind bx2 = tx + 44.0
+        bind bw2 = tw - 88.0
+        bind by = ly + lh - 9.0
+        txt_r(bx2 - 6.0, by - 6.0, 11.0, C_DIM, mp_time(pos))
+        txt(bx2 + bw2 + 6.0, by - 6.0, 11.0, C_DIM, "-" + mp_time(dur - pos))
+        px_rect(bx2, by - 1.0, bw2, 3.0, C_LINE)
+        px_rect(bx2, by - 1.0, bw2 * frac, 3.0, C_ORANGE)
+        px_rect(bx2 + bw2 * frac - 1.0, by - 4.0, 3.0, 9.0, C_STRONG)
+        if clicked(bx2 - 4.0, by - 8.0, bw2 + 8.0, 16.0) { seek_to((st_get("mx", 0.0) - bx2) / bw2 * dur) }
+    } else {
+        txt_c(lx + lw / 2.0, ly + lh / 2.0 - 9.0, 15.0, C_DIM, "Music")
+    }
+    # shuffle / repeat chips, right of the LCD
+    bind cx2 = lx + lw + 14.0
+    if chip(cx2, cy - 13.0, 70.0, 26.0, "Shuffle", st_get("shuffle", 0.0) > 0.5, C_GREEN) { toggle_shuffle() }
+    bind rl = list_get(["Repeat", "Repeat all", "Repeat 1"], st_get("repeat", 0.0))
+    if chip(cx2 + 78.0, cy - 13.0, 84.0, 26.0, rl, st_get("repeat", 0.0) > 0.5, C_VIOLET) { cycle_repeat() }
+    # search
+    bind fw = clampf(ww - (cx2 + 178.0) - 18.0, 120.0, 260.0)
+    bind fx = ww - fw - 18.0
+    if fx > cx2 + 170.0 {
+        if text_field(fx, cy - 14.0, fw, 28.0, "query", "Search (Ctrl+F)", same(st_get("focus", ""), "search")) {
+            st_set("focus", "search")
+            eat_click()
+        }
+    }
+    return 0.0
+}
+
+fn toggle_shuffle() {
+    st_set("shuffle", 1.0 - st_get("shuffle", 0.0))
+    if st_get("shuffle", 0.0) > 0.5 { shuffle_queue() }
+    note(choose(st_get("shuffle", 0.0) > 0.5, "shuffle on", "shuffle off"), C_GREEN)
+    settings_save()
+    return 0.0
+}
+fn cycle_repeat() {
+    st_set("repeat", st_get("repeat", 0.0) + 1.0 - floor((st_get("repeat", 0.0) + 1.0) / 3.0) * 3.0)
+    note(list_get(["repeat off", "repeat all", "repeat this song"], st_get("repeat", 0.0)), C_VIOLET)
+    settings_save()
+    return 0.0
+}
+
+fn round_btn(cx, cy, r, kind) {
+    bind hot = inside(st_get("mx", 0.0), st_get("my", 0.0), cx - r, cy - r, 2.0 * r, 2.0 * r)
+    bind is_main = same(kind, "play") || same(kind, "pause")
+    if is_main {
+        px_disc(cx, cy, r, choose(hot, cmix(C_ORANGE, 16777215.0, 0.2), C_ORANGE))
+    } else {
+        px_disc(cx, cy, r, choose(hot, C_LINE, cmix(C_BG, 0.0, 0.3)))
+        px_ring(cx, cy, r, C_LINE)
+    }
+    bind gc = choose(is_main, C_DEEP, C_TEXT)
+    if same(kind, "play") { glyph_play(cx + 1.0, cy, r * 0.85, gc) }
+    if same(kind, "pause") { glyph_pause(cx, cy, r * 0.8, gc) }
+    if same(kind, "next") { glyph_next(cx, cy, r * 0.8, gc) }
+    if same(kind, "prev") { glyph_prev(cx, cy, r * 0.8, gc) }
+    return clicked(cx - r, cy - r, 2.0 * r, 2.0 * r)
+}
+
+# ---------- the sidebar ----------
+# rows: [label, view, colour, kind] kind: "head" / "item"
+fn side_rows() {
+    bind rows = [["LIBRARY", "", 0.0, "head"], ["Songs", "songs", C_RED, "item"], ["Artists", "artists", C_ORANGE, "item"], ["Albums", "albums", C_YELLOW, "item"], ["Genres", "genres", C_GREEN, "item"], ["Now Playing", "now", C_BLUE, "item"], ["PLAYLISTS", "", 0.0, "head"], ["Recently Added", "smart:recent", C_INDIGO, "item"], ["Most Played", "smart:most", C_INDIGO, "item"], ["Top Rated", "smart:top", C_INDIGO, "item"]]
+    bind p = 0.0
+    while p < st_llen("P_name") {
+        bind rows = list_push(rows, [st_lget("P_name", p), "pl:" + num_str(p), C_VIOLET, "item"])
+        bind p = p + 1.0
+    }
+    return rows
+}
+
+fn draw_sidebar(x, y, w, h) {
+    px_rect(x, y, w, h, C_SIDE)
+    px_vline(x + w - 1.0, y, h, C_LINE)
+    bind rows = side_rows()
+    bind ry = y + 8.0
+    bind items = []
+    bind k = 0.0
+    while k < len(rows) {
+        bind r = list_get(rows, k)
+        if same(list_get(r, 3.0), "head") {
+            bind ry = ry + 6.0
+            txt(x + 14.0, ry + 3.0, 11.0, C_DIM, list_get(r, 0.0))
+            px_hline(x + 14.0 + txt_w(11.0, list_get(r, 0.0)) + 8.0, ry + 10.0, w - 40.0 - txt_w(11.0, list_get(r, 0.0)), C_LINE_SOFT)
+            bind ry = ry + 22.0
+        } else {
+            bind v = list_get(r, 1.0)
+            bind on = same(v, view())
+            bind hot = mxy_in(x, ry, w - 1.0, 26.0)
+            bind kfocus = same(st_get("focus", ""), "side") && st_get("side_sel", 0.0) == len(items)
+            if on {
+                px_rect(x + 6.0, ry, w - 13.0, 26.0, cmix(C_BG, 0.0, 0.3))
+                px_hatch(x + 7.0, ry + 1.0, w - 15.0, 24.0, list_get(r, 2.0), 45.0, 5.0, 0.2)
+                px_outline(x + 6.0, ry, w - 13.0, 26.0, list_get(r, 2.0), 0.9)
+                ds_brackets(x + 6.0, ry, w - 13.0, 26.0, 5.0, list_get(r, 2.0))
+            } else if hot || kfocus {
+                px_outline(x + 6.0, ry, w - 13.0, 26.0, ds_ink(), 0.7)
+            }
+            px_rect(x + 16.0, ry + 9.0, 8.0, 8.0, list_get(r, 2.0))
+            txt_fit(x + 32.0, ry + 5.0, 13.0, w - 50.0, choose(on, C_STRONG, C_TEXT), list_get(r, 0.0))
+            if clicked(x, ry, w - 1.0, 26.0) {
+                set_view(v)
+                st_set("side_sel", len(items))
+                eat_click()
+            }
+            if rclicked(x, ry, w - 1.0, 26.0) && str_starts_with(v, "pl:") {
+                bind p = str_slice(v, 3.0, str_len(v) - 3.0)
+                menu_open(["Rename playlist|plren:" + p, "Delete playlist|pldel:" + p], st_get("mx", 0.0), st_get("my", 0.0))
+                eat_click()
+            }
+            bind items = list_push(items, v)
+            bind ry = ry + 28.0
+        }
+        bind k = k + 1.0
+    }
+    st_set("side_views", items)
+    # the buttons at the foot
+    bind by = y + h - 44.0
+    bind bw = floor((w - 30.0) / 3.0)
+    if button(x + 10.0, by, bw, 30.0, "+ Files", false) || (ctrl() && !shift() && key_pressed("o")) { add_files() }
+    if button(x + 15.0 + bw, by, bw, 30.0, "+ Folder", false) || (ctrl() && shift() && key_pressed("o")) { add_folder() }
+    if button(x + 20.0 + 2.0 * bw, by, bw, 30.0, "+ List", true) || (ctrl() && key_pressed("n")) {
+        bind p = pl_new("")
+        set_view("pl:" + num_str(p))
+        st_set("pl_edit", p)
+        st_set("pl_name", "")
+        st_set("focus", "plname")
+        eat_click()
+    }
+    if button(x + 10.0, by - 36.0, w - 20.0, 28.0, choose(scanning(), "Scanning...", "Rescan library"), false) && !scanning() { rescan() }
+    return 0.0
+}
+
+# ---------- the song table ----------
+fn col_widths(w) {
+    bind fixed = 0.0
+    bind k = 0.0
+    while k < len(COL_W) {
+        bind fixed = fixed + list_get(COL_W, k)
+        bind k = k + 1.0
+    }
+    bind out = []
+    bind k = 0.0
+    while k < len(COL_W) {
+        bind cw = list_get(COL_W, k)
+        if cw < 0.5 { bind cw = max(160.0, w - fixed) }
+        bind out = list_push(out, cw)
+        bind k = k + 1.0
+    }
+    return out
+}
+
+fn cell_text(col, i) {
+    if same(col, "track") {
+        bind t = st_lget("L_track", i)
+        return choose(t > 0.5, num_str(t), "")
+    }
+    if same(col, "title") { return lib_title(i) }
+    if same(col, "artist") { return lib_artist(i) }
+    if same(col, "album") { return lib_album(i) }
+    if same(col, "dur") { return mp_time(st_lget("L_dur", i)) }
+    if same(col, "year") { return st_lget("L_year", i) }
+    if same(col, "genre") { return lib_genre(i) }
+    if same(col, "plays") {
+        bind p = st_lget("L_plays", i)
+        return choose(p > 0.5, num_str(p), "")
+    }
+    return ""
+}
+
+fn draw_table(x, y, w, h) {
+    px_rect(x, y, w, h, C_BG)
+    bind cw = col_widths(w)
+    bind sortable = same(view(), "songs")
+    # the header
+    px_rect(x, y, w, HDR_H, C_RULER)
+    px_hline(x, y + HDR_H - 1.0, w, C_LINE)
+    bind cx = x
+    bind k = 0.0
+    while k < len(COL_NAMES) {
+        bind ck = list_get(COL_KEYS, k)
+        bind cwk = list_get(cw, k)
+        bind on = sortable && same(st_get("sort", "artist"), ck)
+        txt_fit(cx + 8.0, y + 6.0, 12.0, cwk - 22.0, choose(on, C_STRONG, C_DIM), list_get(COL_NAMES, k))
+        if on {
+            bind ax = cx + cwk - 14.0
+            if st_get("sort_desc", 0.0) > 0.5 {
+                px_hline(ax, y + 10.0, 7.0, C_ORANGE)
+                px_hline(ax + 1.0, y + 11.0, 5.0, C_ORANGE)
+                px_hline(ax + 2.0, y + 12.0, 3.0, C_ORANGE)
+                px_hline(ax + 3.0, y + 13.0, 1.0, C_ORANGE)
+            } else {
+                px_hline(ax + 3.0, y + 10.0, 1.0, C_ORANGE)
+                px_hline(ax + 2.0, y + 11.0, 3.0, C_ORANGE)
+                px_hline(ax + 1.0, y + 12.0, 5.0, C_ORANGE)
+                px_hline(ax, y + 13.0, 7.0, C_ORANGE)
+            }
+        }
+        px_vline(cx + cwk - 1.0, y + 5.0, HDR_H - 10.0, C_LINE_SOFT)
+        if sortable && clicked(cx, y, cwk, HDR_H) {
+            if on { st_set("sort_desc", 1.0 - st_get("sort_desc", 0.0)) } else {
+                st_set("sort", ck)
+                st_set("sort_desc", choose(same(ck, "plays") || same(ck, "rating") || same(ck, "year"), 1.0, 0.0))
+            }
+            st_set("view_dirty", 1.0)
+            settings_save()
+            eat_click()
+        }
+        bind cx = cx + cwk
+        bind k = k + 1.0
+    }
+    # the rows (only those on screen are drawn)
+    bind top = y + HDR_H
+    bind vh = h - HDR_H
+    bind n = st_llen("V")
+    bind vis = floor(vh / ROW_H)
+    bind sc = clampf(st_get("scroll", 0.0), 0.0, max(0.0, n - vis))
+    st_set("scroll", sc)
+    st_set("vis_rows", vis)
+    bind playing = cur_song()
+    px_clip(x, top, w, vh)
+    bind r = floor(sc)
+    while r < n && (r - sc) * ROW_H < vh {
+        bind i = st_lget("V", r)
+        bind ry = top + (r - sc) * ROW_H
+        bind selr = r == st_get("sel", 0.0)
+        if selr { px_rect(x, ry, w, ROW_H, choose(same(st_get("focus", "list"), "list"), C_SEL_ROW, C_HOVER)) } else if r - floor(r / 2.0) * 2.0 > 0.5 { px_rect(x, ry, w, ROW_H, 1842203.0) }
+        if mxy_in(x, ry, w, ROW_H) && !selr { px_rect(x, ry, w, ROW_H, C_HOVER) }
+        bind isplay = i == playing
+        bind cx = x
+        bind k = 0.0
+        while k < len(COL_KEYS) {
+            bind ck = list_get(COL_KEYS, k)
+            bind cwk = list_get(cw, k)
+            if same(ck, "rating") {
+                draw_rating(cx + 6.0, ry + ROW_H / 2.0, st_lget("L_rating", i), C_YELLOW)
+                # click a dot to rate
+                if clicked(cx + 2.0, ry, 78.0, ROW_H) {
+                    bind stars = clampf(floor((st_get("mx", 0.0) - cx - 2.0) / 15.0) + 1.0, 0.0, 5.0)
+                    if stars == st_lget("L_rating", i) { bind stars = 0.0 }
+                    st_lset("L_rating", i, stars)
+                    st_set("lib_dirty", 1.0)
+                    eat_click()
+                }
+            } else if same(ck, "track") && isplay {
+                glyph_play(cx + 18.0, ry + ROW_H / 2.0, 10.0, C_ORANGE)
+            } else {
+                bind col = C_TEXT
+                if same(ck, "title") { bind col = choose(isplay, C_ORANGE, C_STRONG) }
+                if same(ck, "dur") || same(ck, "track") || same(ck, "plays") || same(ck, "year") { bind col = C_DIM }
+                txt_fit(cx + 8.0, ry + 5.0, 13.0, cwk - 14.0, col, cell_text(ck, i))
+            }
+            bind cx = cx + cwk
+            bind k = k + 1.0
+        }
+        # click selects, a double-click plays, a right-click opens the song's menu
+        if clicked(x, ry, w, ROW_H) {
+            bind dbl = st_get("last_click_row", 0.0 - 1.0) == r && os_uptime() - st_get("last_click_t", 0.0) < 0.4
+            st_set("sel", r)
+            st_set("focus", "list")
+            st_set("last_click_row", r)
+            st_set("last_click_t", os_uptime())
+            if dbl { play_list_from(r) }
+        }
+        if rclicked(x, ry, w, ROW_H) {
+            st_set("sel", r)
+            song_menu(r, st_get("mx", 0.0), st_get("my", 0.0))
+            eat_click()
+        }
+        bind r = r + 1.0
+    }
+    px_unclip()
+    if n < 0.5 {
+        bind msg = choose(lib_n() < 0.5, "Your library is empty -- add songs with + Files or + Folder (or open one from Files).", choose(blank(st_get("query", "")), "Nothing here yet.", "No songs match \"" + st_get("query", "") + "\"."))
+        txt_c(x + w / 2.0, top + 40.0, 14.0, C_DIM, fit(14.0, w - 40.0, msg))
+    }
+    # the scrollbar
+    if n > vis {
+        bind th = max(24.0, vh * vis / n)
+        bind ty = top + (vh - th) * sc / max(1.0, n - vis)
+        px_rect(x + w - 6.0, ty, 4.0, th, C_LINE)
+    }
+    if mxy_in(x, top, w, vh) {
+        bind wheel = mouse_scroll()
+        if wheel != 0.0 { st_set("scroll", clampf(sc - wheel * 3.0, 0.0, max(0.0, n - vis))) }
+    }
+    return 0.0
+}
+
+# ---------- artists / genres: a list on the left, the songs on the right ----------
+fn draw_group_list(kind, x, y, w, h, label) {
+    px_rect(x, y, w, h, C_SIDE)
+    px_vline(x + w - 1.0, y, h, C_LINE)
+    px_rect(x, y, w, HDR_H, C_RULER)
+    px_hline(x, y + HDR_H - 1.0, w, C_LINE)
+    txt(x + 10.0, y + 6.0, 12.0, C_DIM, label + "  (" + num_str(st_llen(kind + "_name")) + ")")
+    bind n = st_llen(kind + "_ord")
+    bind top = y + HDR_H
+    bind vh = h - HDR_H
+    bind rh = 30.0
+    bind vis = floor(vh / rh)
+    bind sk = "gscroll:" + kind
+    bind sc = clampf(st_get(sk, 0.0), 0.0, max(0.0, n - vis))
+    bind gsel = st_get("grp_sel:" + kind, 0.0 - 1.0)
+    px_clip(x, top, w, vh)
+    bind r = floor(sc)
+    while r < n && (r - sc) * rh < vh {
+        bind g = st_lget(kind + "_ord", r)
+        bind ry = top + (r - sc) * rh
+        bind on = g == gsel
+        if on { px_rect(x, ry, w - 1.0, rh, choose(same(st_get("focus", ""), "groups"), C_SEL_ROW, C_HOVER)) } else if mxy_in(x, ry, w, rh) { px_rect(x, ry, w - 1.0, rh, C_HOVER) }
+        bind cnt = st_llen(kind + "_tr:" + num_str(g))
+        txt_fit(x + 12.0, ry + 7.0, 13.0, w - 60.0, choose(on, C_STRONG, C_TEXT), st_lget(kind + "_name", g))
+        txt_r(x + w - 12.0, ry + 8.0, 11.0, C_DIM, num_str(cnt))
+        if clicked(x, ry, w, rh) {
+            st_set("grp_sel:" + kind, g)
+            st_set("grp_row:" + kind, r)
+            st_set("view_dirty", 1.0)
+            st_set("sel", 0.0)
+            st_set("scroll", 0.0)
+            st_set("focus", "groups")
+        }
+        bind r = r + 1.0
+    }
+    px_unclip()
+    if mxy_in(x, top, w, vh) {
+        bind wheel = mouse_scroll()
+        if wheel != 0.0 { st_set(sk, clampf(sc - wheel * 3.0, 0.0, max(0.0, n - vis))) }
+    }
+    st_set("gvis:" + kind, vis)
+    return 0.0
+}
+
+# Up / Down in the group list (focus "groups")
+fn group_keys(kind) {
+    bind n = st_llen(kind + "_ord")
+    if n < 0.5 { return 0.0 }
+    bind r = st_get("grp_row:" + kind, 0.0 - 1.0)
+    bind moved = false
+    if key_pressed("down") {
+        bind r = min(n - 1.0, r + 1.0)
+        bind moved = true
+    }
+    if key_pressed("up") {
+        bind r = max(0.0, r - 1.0)
+        bind moved = true
+    }
+    if key_pressed("pagedown") {
+        bind r = min(n - 1.0, r + 10.0)
+        bind moved = true
+    }
+    if key_pressed("pageup") {
+        bind r = max(0.0, r - 10.0)
+        bind moved = true
+    }
+    if moved {
+        st_set("grp_row:" + kind, r)
+        st_set("grp_sel:" + kind, st_lget(kind + "_ord", r))
+        st_set("view_dirty", 1.0)
+        st_set("sel", 0.0)
+        st_set("scroll", 0.0)
+        # keep it on screen
+        bind sk = "gscroll:" + kind
+        bind vis = st_get("gvis:" + kind, 10.0)
+        if r < st_get(sk, 0.0) { st_set(sk, r) }
+        if r >= st_get(sk, 0.0) + vis { st_set(sk, r - vis + 1.0) }
+    }
+    if key_pressed("enter") || key_pressed("right") { st_set("focus", "list") }
+    return 0.0
+}
+
+# ---------- albums: a cover grid; a chosen album shows its songs ----------
+fn draw_albums(x, y, w, h) {
+    px_rect(x, y, w, h, C_BG)
+    bind n = st_llen("A_ord")
+    bind gap = 18.0
+    bind per = max(1.0, floor((w - gap) / (TILE + gap)))
+    bind cellh = TILE + 50.0
+    bind rows = floor((n + per - 1.0) / per)
+    bind vis = floor(h / cellh)
+    bind sc = clampf(st_get("ascroll", 0.0), 0.0, max(0.0, rows - vis + 0.5))
+    bind asel = st_get("asel_row", 0.0)
+    px_clip(x, y, w, h)
+    bind k = floor(sc) * per
+    while k < n {
+        bind row = floor(k / per)
+        bind col = k - row * per
+        bind tx = x + gap + col * (TILE + gap)
+        bind ty = y + gap + (row - sc) * cellh
+        if ty > y + h { bind k = n }
+        if k < n {
+            bind g = st_lget("A_ord", k)
+            bind cov = st_lget("A_cover", g)
+            bind first = st_lget("A_tr:" + num_str(g), 0.0)
+            draw_cover(choose(cov >= 0.0, cov, first), tx, ty, TILE)
+            bind hot = mxy_in(tx, ty, TILE, TILE + 40.0)
+            if hot || k == asel {
+                px_outline(tx - 3.0, ty - 3.0, TILE + 6.0, TILE + 6.0, choose(k == asel, C_ORANGE, ds_ink()), 0.95)
+                ds_brackets(tx - 3.0, ty - 3.0, TILE + 6.0, TILE + 6.0, 8.0, choose(k == asel, C_ORANGE, ds_ink()))
+            }
+            txt_fit(tx, ty + TILE + 6.0, 13.0, TILE, C_STRONG, st_lget("A_name", g))
+            txt_fit(tx, ty + TILE + 24.0, 12.0, TILE, C_DIM, st_lget("A_sub", g))
+            if clicked(tx, ty, TILE, TILE + 40.0) {
+                bind dbl = st_get("last_alb", 0.0 - 1.0) == k && os_uptime() - st_get("last_alb_t", 0.0) < 0.4
+                st_set("asel_row", k)
+                st_set("last_alb", k)
+                st_set("last_alb_t", os_uptime())
+                if dbl { open_album(k) }
+            }
+        }
+        bind k = k + 1.0
+    }
+    px_unclip()
+    if n < 0.5 { txt_c(x + w / 2.0, y + 60.0, 14.0, C_DIM, "No albums yet.") }
+    if mxy_in(x, y, w, h) {
+        bind wheel = mouse_scroll()
+        if wheel != 0.0 { st_set("ascroll", clampf(sc - wheel * 0.5, 0.0, max(0.0, rows - vis + 0.5))) }
+    }
+    st_set("album_per", per)
+    st_set("album_vis", vis)
+    return 0.0
+}
+
+fn open_album(k) {
+    st_set("grp_sel:A", st_lget("A_ord", k))
+    st_set("album_open", 1.0)
+    st_set("view_dirty", 1.0)
+    st_set("sel", 0.0)
+    st_set("scroll", 0.0)
+    st_set("focus", "list")
+    return 0.0
+}
+
+fn album_keys() {
+    bind n = st_llen("A_ord")
+    if n < 0.5 { return 0.0 }
+    bind per = st_get("album_per", 4.0)
+    bind k = st_get("asel_row", 0.0)
+    if key_pressed("right") { bind k = min(n - 1.0, k + 1.0) }
+    if key_pressed("left") { bind k = max(0.0, k - 1.0) }
+    if key_pressed("down") { bind k = min(n - 1.0, k + per) }
+    if key_pressed("up") { bind k = max(0.0, k - per) }
+    if key_pressed("home") { bind k = 0.0 }
+    if key_pressed("end") { bind k = n - 1.0 }
+    st_set("asel_row", k)
+    bind row = floor(k / per)
+    bind vis = max(1.0, st_get("album_vis", 2.0))
+    if row < st_get("ascroll", 0.0) { st_set("ascroll", row) }
+    if row >= st_get("ascroll", 0.0) + vis { st_set("ascroll", row - vis + 1.0) }
+    if key_pressed("enter") { open_album(k) }
+    return 0.0
+}
+
+# the album page: a big cover, its name, then its songs
+fn draw_album_page(x, y, w, h) {
+    bind g = st_get("grp_sel:A", 0.0 - 1.0)
+    px_rect(x, y, w, h, C_BG)
+    bind cs = 180.0
+    bind first = st_lget("A_tr:" + num_str(g), 0.0)
+    bind cov = st_lget("A_cover", g)
+    draw_cover(choose(cov >= 0.0, cov, first), x + 20.0, y + 16.0, cs)
+    txt_fit(x + cs + 40.0, y + 24.0, 24.0, w - cs - 80.0, C_STRONG, st_lget("A_name", g))
+    txt_fit(x + cs + 40.0, y + 60.0, 16.0, w - cs - 80.0, C_ORANGE, st_lget("A_sub", g))
+    bind cnt = st_llen("A_tr:" + num_str(g))
+    bind tot = 0.0
+    bind k = 0.0
+    while k < cnt {
+        bind tot = tot + st_lget("L_dur", st_lget("A_tr:" + num_str(g), k))
+        bind k = k + 1.0
+    }
+    txt(x + cs + 40.0, y + 88.0, 13.0, C_DIM, st_lget("L_year", first) + "   " + num_str(cnt) + " songs, " + mp_time(tot))
+    if button(x + cs + 40.0, y + 120.0, 90.0, 30.0, "Play", true) { play_list_from(0.0) }
+    if button(x + cs + 140.0, y + 120.0, 100.0, 30.0, "Shuffle", false) {
+        st_set("shuffle", 1.0)
+        play_list_from(floor(rand() * max(1.0, st_llen("V"))))
+    }
+    if button(x + cs + 250.0, y + 120.0, 120.0, 30.0, "< All albums", false) || key_pressed("backspace") {
+        st_set("album_open", 0.0)
+        st_set("focus", "list")
+        eat_click()
+    }
+    draw_table(x, y + cs + 32.0, w, h - cs - 32.0)
+    return 0.0
+}
+
+# ---------- Now Playing: the visualizer, the cover, Up Next ----------
+fn draw_now(x, y, w, h, lv) {
+    px_rect(x, y, w, h, C_BG)
+    bind rw = clampf(w * 0.3, 260.0, 380.0)
+    bind vw = w - rw - 36.0
+    if draw_viz(x + 16.0, y + 16.0, vw, h - 32.0, lv) { viz_cycle() }
+    bind rx = x + w - rw - 12.0
+    bind song = cur_song()
+    bind cs = rw - 8.0
+    draw_cover(song, rx, y + 16.0, cs)
+    bind ty = y + 24.0 + cs
+    if song >= 0.0 {
+        txt_fit(rx, ty, 16.0, rw, C_STRONG, lib_title(song))
+        txt_fit(rx, ty + 22.0, 13.0, rw, C_ORANGE, lib_artist(song))
+        txt_fit(rx, ty + 40.0, 13.0, rw, C_DIM, lib_album(song) + choose(blank(st_lget("L_year", song)), "", "  (" + st_lget("L_year", song) + ")"))
+        draw_rating(rx - 4.0, ty + 66.0, st_lget("L_rating", song), C_YELLOW)
+    } else {
+        txt(rx, ty, 14.0, C_DIM, "Nothing playing")
+    }
+    # Up Next
+    bind uy = ty + 86.0
+    txt(rx, uy, 11.0, C_DIM, "UP NEXT")
+    px_hline(rx + 62.0, uy + 7.0, rw - 62.0, C_LINE_SOFT)
+    bind qn = st_llen("Q")
+    bind q = st_get("qpos", 0.0) + 1.0
+    bind ly = uy + 20.0
+    while q < qn && ly + 22.0 < y + h - 8.0 {
+        bind i = st_lget("Q", q)
+        txt_fit(rx, ly, 13.0, rw - 50.0, C_TEXT, lib_title(i))
+        txt_r(rx + rw, ly, 12.0, C_DIM, mp_time(st_lget("L_dur", i)))
+        txt_fit(rx + 10.0, ly + 16.0, 11.0, rw - 20.0, C_DIM, lib_artist(i))
+        if clicked(rx, ly, rw, 32.0) { play_at(q) }
+        bind ly = ly + 34.0
+        bind q = q + 1.0
+    }
+    if qn - st_get("qpos", 0.0) - 1.0 < 0.5 { txt(rx, ly, 12.0, C_DIM, "-- the end of the list --") }
+    return 0.0
+}
+
+# ---------- keys for the list ----------
+fn list_keys() {
+    bind n = st_llen("V")
+    if n < 0.5 { return 0.0 }
+    bind s = st_get("sel", 0.0)
+    bind vis = max(1.0, st_get("vis_rows", 10.0))
+    if alt() && key_pressed("up") { return pl_move(s, 0.0 - 1.0) }
+    if alt() && key_pressed("down") { return pl_move(s, 1.0) }
+    if !ctrl() && !alt() {
+        if key_pressed("down") { bind s = s + 1.0 }
+        if key_pressed("up") { bind s = s - 1.0 }
+        if key_pressed("pagedown") { bind s = s + vis }
+        if key_pressed("pageup") { bind s = s - vis }
+        if key_pressed("home") { bind s = 0.0 }
+        if key_pressed("end") { bind s = n - 1.0 }
+    }
+    bind s = clampf(s, 0.0, n - 1.0)
+    st_set("sel", s)
+    if s < st_get("scroll", 0.0) { st_set("scroll", s) }
+    if s >= st_get("scroll", 0.0) + vis { st_set("scroll", s - vis + 1.0) }
+    if key_pressed("enter") { play_list_from(s) }
+    if key_pressed("delete") {
+        if str_starts_with(view(), "pl:") { pl_remove_row(s) } else {
+            st_set("cm_row", s)
+            menu_act("librm")
+        }
+    }
+    # 0..5 rate the selection
+    bind d = 0.0
+    while d < 6.0 {
+        if !ctrl() && key_pressed(num_str(d)) {
+            st_lset("L_rating", st_lget("V", s), d)
+            st_set("lib_dirty", 1.0)
+        }
+        bind d = d + 1.0
+    }
+    if ctrl() && key_pressed("p") {
+        # the song menu at the selected row, keyboard-driven (Up / Down / Enter, Esc)
+        song_menu(s, SIDE_W + 120.0, TOP_Y + HEAD_H + HDR_H + (s - st_get("scroll", 0.0) + 1.0) * ROW_H)
+    }
+    return 0.0
+}
+
+# show the playing song in Songs
+fn reveal_playing() {
+    bind i = cur_song()
+    if i < 0.0 { return 0.0 }
+    st_set("query", "")
+    set_view("songs")
+    view_rows()
+    bind k = 0.0
+    while k < st_llen("V") {
+        if st_lget("V", k) == i {
+            st_set("sel", k)
+            st_set("scroll", max(0.0, k - 5.0))
+            return 0.0
+        }
+        bind k = k + 1.0
+    }
+    return 0.0
+}
+
+# Files asked to open a song ("--open <path>", "--open-seq <n>" for a running app)
+fn os_open_check() {
+    bind oa = get_args()
+    bind open_path = ""
+    bind open_seq = 0.0
+    bind oi = 0.0
+    while oi + 1.0 < len(oa) {
+        if same(list_get(oa, oi), "--open") { bind open_path = list_get(oa, oi + 1.0) }
+        if same(list_get(oa, oi), "--open-seq") { bind open_seq = to_number(list_get(oa, oi + 1.0)) }
+        bind oi = oi + 1.0
+    }
+    if blank(open_path) { return 0.0 }
+    if st_has("os_open_seq") > 0.5 && st_get("os_open_seq", 0.0) == open_seq { return 0.0 }
+    st_set("os_open_seq", open_seq)
+    if fs_is_dir(open_path) > 0.5 {
+        scan_add_folder(open_path)
+        return 0.0
+    }
+    bind i = lib_scan_file(open_path)
+    if i < 0.0 {
+        note("could not read " + fs_basename(open_path), C_RED)
+        return 0.0
+    }
+    lib_save()
+    # play it, with the songs after it in Songs order
+    st_set("query", "")
+    set_view("songs")
+    view_rows()
+    bind k = 0.0
+    while k < st_llen("V") {
+        if st_lget("V", k) == i {
+            st_set("sel", k)
+            st_set("scroll", max(0.0, k - 5.0))
+            play_list_from(k)
+            return 0.0
+        }
+        bind k = k + 1.0
+    }
+    return 0.0
+}
+
+# ---------- main ----------
+bind main = do {
+    open_window(1400.0, 860.0, "Music", 1.0)
+    bind f = font_load("assets/fonts/DaemonSans.ttf", 400.0)
+    st_set("font", f)
+    fs_mkdir(user_dir())
+    fs_mkdir(user_dir() + "/covers")
+    lib_load()
+    st_set("focus", "list")
+    st_set("state", "stop")
+    st_set("qpos", 0.0 - 1.0)
+    music_volume(st_get("vol", 0.8))
+    # songs keep going (and the next one starts) while the window is hidden
+    os_app_background("music")
+    groups_rebuild()
+    os_open_check()
+    bind was_down = false
+    bind was_rdown = false
+    bind frame = 0.0
+    while window_is_open() {
+        bind ww = get_width()
+        bind hh = get_height()
+        bind down = mouse_down()
+        bind rdown = mouse_down_right()
+        st_set("mx", mouse_x())
+        st_set("my", mouse_y())
+        st_set("down", choose(down, 1.0, 0.0))
+        st_set("click", choose(down && !was_down, 1.0, 0.0))
+        st_set("rclick", choose(rdown && !was_rdown, 1.0, 0.0))
+        bind was_down = down
+        bind was_rdown = rdown
+        st_set("esc_eaten", 0.0)
+        bind frame = frame + 1.0
+        if frame - floor(frame / 30.0) * 30.0 < 0.5 { os_open_check() }
+
+        # work: the scan, a pending load, the end of a song
+        if scanning() { scan_step() }
+        load_step()
+        playback_tick()
+        if st_get("groups_dirty", 0.0) > 0.5 && (!scanning() || frame - floor(frame / 120.0) * 120.0 < 0.5) {
+            groups_rebuild()
+            st_set("view_dirty", 1.0)
+        }
+        view_rows()
+
+        bind lv = mp_levels()
+        px_rect(0.0, 0.0, ww, hh, C_BG)
+        # the context menu takes the clicks first when it is open
+        bind menu_on = st_get("cm_on", 0.0) > 0.5
+        bind saved_click = st_get("click", 0.0)
+        bind saved_rclick = st_get("rclick", 0.0)
+        if menu_on {
+            st_set("click", 0.0)
+            st_set("rclick", 0.0)
+        }
+        draw_head(ww, lv)
+        bind cy = TOP_Y + HEAD_H
+        bind ch = hh - cy - STATUS_H
+        draw_sidebar(0.0, cy, SIDE_W, ch)
+        bind mx0 = SIDE_W
+        bind mw = ww - SIDE_W
+        bind v = view()
+        if same(v, "now") {
+            draw_now(mx0, cy, mw, ch, lv)
+        } else if same(v, "albums") {
+            if st_get("album_open", 0.0) > 0.5 { draw_album_page(mx0, cy, mw, ch) } else { draw_albums(mx0, cy, mw, ch) }
+        } else if same(v, "artists") || same(v, "genres") {
+            bind kind = choose(same(v, "artists"), "R", "G")
+            bind gw = clampf(mw * 0.28, 200.0, 320.0)
+            draw_group_list(kind, mx0, cy, gw, ch, choose(same(v, "artists"), "Artists", "Genres"))
+            draw_table(mx0 + gw, cy, mw - gw, ch)
+        } else {
+            # the playlist's name, editable
+            if str_starts_with(v, "pl:") {
+                bind p = to_number(str_slice(v, 3.0, str_len(v) - 3.0))
+                px_rect(mx0, cy, mw, 46.0, C_BG)
+                if same(st_get("focus", ""), "plname") && st_get("pl_edit", 0.0 - 1.0) == p {
+                    text_field(mx0 + 16.0, cy + 8.0, 360.0, 30.0, "pl_name", "Name it (Enter keeps " + st_lget("P_name", p) + ")", true)
+                    txt(mx0 + 390.0, cy + 15.0, 12.0, C_DIM, "Enter to keep the name")
+                } else {
+                    txt(mx0 + 18.0, cy + 10.0, 20.0, C_STRONG, st_lget("P_name", p))
+                    txt(mx0 + 30.0 + txt_w(20.0, st_lget("P_name", p)), cy + 17.0, 12.0, C_DIM, num_str(st_llen("P_items:" + num_str(p))) + " songs   (right-click the name in the sidebar to rename / delete)")
+                }
+                draw_table(mx0, cy + 46.0, mw, ch - 46.0)
+            } else {
+                draw_table(mx0, cy, mw, ch)
+            }
+        }
+        # the status line
+        bind sy = hh - STATUS_H
+        px_rect(0.0, sy, ww, STATUS_H, C_DEEP)
+        px_hline(0.0, sy, ww, C_LINE)
+        bind tot = 0.0
+        bind k = 0.0
+        while k < st_llen("V") && k < 5000.0 {
+            bind tot = tot + st_lget("L_dur", st_lget("V", k))
+            bind k = k + 1.0
+        }
+        bind info = num_str(st_llen("V")) + " songs, " + mp_time(tot) + "   |   library: " + num_str(lib_n()) + " songs"
+        if scanning() { bind info = info + "   |   scanning: " + num_str(st_get("scan_done", 0.0)) + " of " + num_str(st_get("scan_total", 0.0)) }
+        txt(14.0, sy + 6.0, 12.0, C_DIM, info)
+        if os_uptime() - st_get("note_t", 0.0 - 9.0) < 4.0 {
+            bind nx = 14.0 + txt_w(12.0, info) + 24.0
+            txt_fit(nx, sy + 6.0, 12.0, ww - nx - 14.0, st_get("note_col", C_GREEN), st_get("note", ""))
+        }
+        # the menu, over everything
+        if menu_on {
+            st_set("click", saved_click)
+            st_set("rclick", saved_rclick)
+        }
+        menu_act(menu_draw(ww, hh))
+
+        # ---- keys ----
+        bind fc = st_get("focus", "list")
+        if same(fc, "search") {
+            if field_keys("query") > 0.5 {
+                st_set("view_dirty", 1.0)
+                st_set("sel", 0.0)
+                st_set("scroll", 0.0)
+            }
+            if key_pressed("escape") {
+                if blank(st_get("query", "")) { st_set("focus", "list") } else {
+                    st_set("query", "")
+                    st_set("view_dirty", 1.0)
+                }
+                st_set("esc_eaten", 1.0)
+            }
+            if key_pressed("enter") || key_pressed("down") || key_pressed("tab") { st_set("focus", "list") }
+        } else if same(fc, "plname") {
+            field_keys("pl_name")
+            if key_pressed("enter") || key_pressed("escape") {
+                bind p = st_get("pl_edit", 0.0)
+                if !blank(st_get("pl_name", "")) { st_lset("P_name", p, clean(st_get("pl_name", ""))) }
+                st_set("pl_edit", 0.0 - 1.0)
+                st_set("focus", "list")
+                st_set("lib_dirty", 1.0)
+                st_set("esc_eaten", 1.0)
+            }
+        } else if st_get("cm_on", 0.0) < 0.5 {
+            # typing a letter starts a search (iTunes style); space stays play / pause
+            bind typed = text_poll()
+            # + / - (or =) change the volume; in Now Playing, v changes the visualizer's look
+            if !ctrl() && (str_contains(typed, "+") || str_contains(typed, "=")) { set_volume(st_get("vol", 0.8) + 0.05) }
+            if !ctrl() && str_contains(typed, "-") { set_volume(st_get("vol", 0.8) - 0.05) }
+            bind now_v = same(view(), "now")
+            if !ctrl() && now_v && (str_contains(typed, "v") || str_contains(typed, "V")) { viz_cycle() }
+            if !ctrl() && !alt() && str_len(typed) > 0.0 && !same(typed, " ") && !same(fc, "side") && !now_v {
+                bind first = str_slice(typed, 0.0, 1.0)
+                if typable(first) && str_find("0123456789", first) < 0.0 && !same(first, "+") && !same(first, "-") && !same(first, "=") && !same(first, "\n") {
+                    st_set("query", st_get("query", "") + str_replace(typed, "\n", ""))
+                    st_set("focus", "search")
+                    st_set("view_dirty", 1.0)
+                    st_set("sel", 0.0)
+                    st_set("scroll", 0.0)
+                }
+            }
+            if key_pressed("space") { toggle_play() }
+            if ctrl() && key_pressed("right") { next_song(true) } else if key_pressed("right") && !same(fc, "groups") && !same(view(), "albums") { seek_to(music_pos() + 5.0) }
+            if ctrl() && key_pressed("left") { prev_song() } else if key_pressed("left") && !same(fc, "groups") && !same(view(), "albums") { seek_to(music_pos() - 5.0) }
+            if ctrl() && key_pressed("f") { st_set("focus", "search") }
+            if ctrl() && key_pressed("s") { toggle_shuffle() }
+            if ctrl() && key_pressed("r") { cycle_repeat() }
+            if ctrl() && key_pressed("l") { reveal_playing() }
+            if ctrl() && key_pressed("1") { set_view("songs") }
+            if ctrl() && key_pressed("2") { set_view("artists") }
+            if ctrl() && key_pressed("3") { set_view("albums") }
+            if ctrl() && key_pressed("4") { set_view("genres") }
+            if ctrl() && key_pressed("5") { set_view("now") }
+            # Tab: sidebar <-> the view (artists / genres: their list too)
+            if key_pressed("tab") {
+                if same(fc, "side") {
+                    st_set("focus", choose(same(view(), "artists") || same(view(), "genres"), "groups", "list"))
+                } else if same(fc, "groups") {
+                    st_set("focus", "list")
+                } else {
+                    st_set("focus", "side")
+                    # the sidebar row of the current view
+                    bind sv = st_get("side_views", [])
+                    bind j = 0.0
+                    while j < len(sv) {
+                        if same(list_get(sv, j), view()) { st_set("side_sel", j) }
+                        bind j = j + 1.0
+                    }
+                }
+            }
+            bind fc = st_get("focus", "list")
+            if same(fc, "side") {
+                bind sv = st_get("side_views", [])
+                bind j = st_get("side_sel", 0.0)
+                if key_pressed("down") { bind j = min(len(sv) - 1.0, j + 1.0) }
+                if key_pressed("up") { bind j = max(0.0, j - 1.0) }
+                st_set("side_sel", j)
+                if key_pressed("enter") || key_pressed("right") {
+                    set_view(list_get(sv, j))
+                }
+            } else if same(fc, "groups") {
+                group_keys(choose(same(view(), "artists"), "R", "G"))
+            } else if same(view(), "albums") && st_get("album_open", 0.0) < 0.5 {
+                album_keys()
+            } else if !same(view(), "now") {
+                list_keys()
+            }
+        }
+        # save now and then (play counts, ratings, scans)
+        if st_get("lib_dirty", 0.0) > 0.5 && frame - floor(frame / 300.0) * 300.0 < 0.5 { lib_save() }
+        if st_get("vol_dirty", 0.0) > 0.5 && st_get("down", 0.0) < 0.5 {
+            st_set("vol_dirty", 0.0)
+            settings_save()
+        }
+        if (ctrl() && key_pressed("q")) || (key_pressed("escape") && st_get("esc_eaten", 0.0) < 0.5 && st_get("cm_on", 0.0) < 0.5 && same(st_get("focus", "list"), "list") && blank(st_get("query", ""))) {
+            if st_get("lib_dirty", 0.0) > 0.5 { lib_save() }
+            settings_save()
+            close_window()
+        }
+        present()
+    }
+    if st_get("lib_dirty", 0.0) > 0.5 { lib_save() }
+}

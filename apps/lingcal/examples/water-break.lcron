@@ -1,0 +1,14 @@
+# water-break.lcron
+# Every 50 minutes in working hours on weekdays: stand up, stretch, drink.
+#
+# Runs at 09:00, 09:50, 10:40 ... up to 18:00 (the window's start is the
+# anchor). remind() keeps the toast up with Snooze 5 min until you deal
+# with it. While the screen is locked the job waits -- and `missed skip`
+# means you do not get a pile of old reminders when you come back.
+
+job "Water break"
+    every 50m between 09:00 and 18:00 on weekdays
+    missed   skip
+    limit    2 per hour
+
+step drink = remind("Stand up, stretch, and drink some water", sound: "soft")

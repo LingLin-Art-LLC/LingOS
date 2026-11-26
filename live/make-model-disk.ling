@@ -1,0 +1,65 @@
+# Write a model disk for LingOS with Ling itself (no Python): a raw image holding one GGUF file, for the second IDE drive.
+#
+#   ling run --interp live/make-model-disk.ling --model ../LingStationX/assets/models/Qwen3-0.6B-Q8_0.gguf [--out dist/models.img]
+#
+# Layout: sector 0 = "LINGLLM1" + the GGUF's length (u64, little endian) + zeros; the GGUF itself starts at sector 1 and is padded to a
+# whole number of sectors. LingOS's `ask` / `llm load` commands (kernel drivers/llm.rs) read it from the primary bus's slave drive.
+# Uses the file_write_bytes / file_append_file builtins (raw bytes; the older file builtins are text only).
+
+fn md_zeros(n) {
+    bind z = []
+    bind i = 0.0
+    while i < n {
+        bind z = list_push(z, 0.0)
+        bind i = i + 1.0
+    }
+    return z
+}
+
+fn md_main() {
+    bind src = cli_arg("model", "")
+    bind out = cli_arg("out", "dist/models.img")
+    if src == "" || !file_exists(src) {
+        println("usage: ling run --interp live/make-model-disk.ling --model <model.gguf> [--out dist/models.img]")
+        return 1.0
+    }
+    bind size = file_size(src)
+    if size < 1048576.0 {
+        println("!! ", src, " is too small to be a model (", num_str(size), " bytes)")
+        return 1.0
+    }
+    # sector 0: the magic, the length, zeros
+    bind head = [76.0, 73.0, 78.0, 71.0, 76.0, 76.0, 77.0, 49.0]
+    bind rest = size
+    bind k = 0.0
+    while k < 8.0 {
+        bind b = rest % 256.0
+        bind head = list_push(head, b)
+        bind rest = (rest - b) / 256.0
+        bind k = k + 1.0
+    }
+    bind sector0 = head
+    bind i = 16.0
+    while i < 512.0 {
+        bind sector0 = list_push(sector0, 0.0)
+        bind i = i + 1.0
+    }
+    if !file_write_bytes(out, sector0, false) {
+        println("!! cannot write ", out)
+        return 1.0
+    }
+    println("copying ", num_str(round(size / 1048576.0)), " MB ...")
+    bind n = file_append_file(out, src)
+    if n < 0.5 || n != size {
+        println("!! the copy failed (", num_str(n), " of ", num_str(size), " bytes)")
+        return 1.0
+    }
+    # pad to a whole sector
+    bind pad = (512.0 - size % 512.0) % 512.0
+    if pad > 0.5 { file_write_bytes(out, md_zeros(pad), true) }
+    bind total = file_size(out)
+    println("wrote ", out, ": ", num_str(total), " bytes = ", num_str(total / 512.0), " sectors (model ", num_str(size), " bytes from sector 1)")
+    return 0.0
+}
+
+bind start = do { md_main() }

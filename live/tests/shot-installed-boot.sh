@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+LINGOS_ROOT="${LINGOS_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 # End-to-end installed-system boot test: write the diskboot image (stage1 +
 # stage2-with-VBE + desktop kernel) onto the head of the test disk -- the
 # same raw write the installer performs -- keeping the disk's existing
@@ -8,7 +9,7 @@
 # live/live before the desktop appears.
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)/out"; mkdir -p "$DIR"
-DIST=/mnt/c/Users/User/Programs/LingOS/dist
+DIST=${LINGOS_ROOT}/dist
 DISK="$DIST/lingos-test-disk.img"
 
 # Same raw write the installer does to LBA 0: payload onto the disk head.

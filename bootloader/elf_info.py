@@ -13,7 +13,6 @@ Prints two lines: "entry=<hex>" and "mem_end=<hex>" (highest vaddr+size
 across every SHF_ALLOC section) -- the caller computes bss_extra as
 mem_end - link_base - flat_file_size.
 """
-
 import struct
 import sys
 
@@ -39,6 +38,7 @@ def main() -> int:
     e_shnum = struct.unpack_from("<H", data, 0x3C)[0]
 
     mem_end = 0
+    load_base = None
     for i in range(e_shnum):
         off = e_shoff + i * e_shentsize
         sh_flags = struct.unpack_from("<Q", data, off + 0x08)[0]
@@ -46,9 +46,12 @@ def main() -> int:
         sh_size = struct.unpack_from("<Q", data, off + 0x20)[0]
         if sh_flags & SHF_ALLOC and sh_addr != 0:
             mem_end = max(mem_end, sh_addr + sh_size)
+            load_base = sh_addr if load_base is None else min(load_base, sh_addr)
 
     print(f"entry={e_entry:#x}")
     print(f"mem_end={mem_end:#x}")
+    # where the flat image starts (the linker script's `. = 16M;`)
+    print(f"load_base={(load_base or 0x100000) & ~0xFFF:#x}")
     return 0
 
 

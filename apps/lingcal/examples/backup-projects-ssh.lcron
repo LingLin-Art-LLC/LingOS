@@ -1,0 +1,30 @@
+# backup-projects-ssh.lcron
+# Every night at 02:00: copy the whole Projects folder to a backup box over
+# SFTP, into a folder per day, then keep only the newest 7 days there.
+#
+# Before arming it:
+#   1. Keyring > SSH key: Generate a key named "backup"; put its public key
+#      in ~/.ssh/authorized_keys of the "me" account on backup-box.
+#   2. Run now once and Trust the host key in Keyring > Hosts after you
+#      have compared the fingerprint (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+#      on the box shows it).
+#
+# The PC is usually off at 02:00? `missed catchup` runs it once at the next
+# sign-in instead. It needs your keyring, so it never runs signed out.
+
+job "Nightly projects backup"
+    daily at 02:00
+    missed   catchup
+    limit    2 per hour                   # never hammer the box, whatever happens
+
+# a folder is copied file by file in one SFTP session: Projects/... -> /backups/lingos/<date>/Projects/...
+step upload = sftp.put("Projects", "me@backup-box:/backups/lingos/{date}/",
+                        key: keyring("backup"), retries: 2)
+
+# housekeeping on the box itself: drop all but the newest 7 day folders
+step prune = ssh.run("me@backup-box",
+                     "ls -1d /backups/lingos/*/ | sort | head -n -7 | xargs -r rm -rf",
+                     key: keyring("backup"))  when upload.ok
+
+on_fail  notify("Backup failed: {error}", sound: "alarm")
+on_ok    log("backed up {upload.size} ({upload.out})")

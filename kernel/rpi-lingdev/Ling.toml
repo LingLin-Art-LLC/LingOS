@@ -1,0 +1,15 @@
+# LingOS for Raspberry Pi with its desktop and LingDev -- the game editor from ../LingDev, the real
+# app and not a copy -- compiled into the same image as a built-in app (start menu / dock "D";
+# Ctrl+Q returns to the desktop). It runs on the in-kernel Ling runtime (ling-kernel's
+# lingrt/lingapp): the software renderer draws the 3-D viewport, files come from the embedded
+# table (read-only until the SD card driver lands), there is no audio yet.
+#   ling build kernel/rpi-lingdev --platform rpi --out dist
+[project]
+name = "lingos-lingdev-rpi"
+version = "0.1.0"
+entry = "../../apps/lingdesk/main.ling"
+kind = "kernel"
+bundle_app = "lingdev:../../../LingDev/ling/main_os.ling"
+embed_root = "../../../LingDev"
+# The font, the sample projects and their scenes / scripts, so the editor has something to open.
+includes = ["assets/font.ttf", "assets/fonts/DaemonSans.ttf", "assets/fonts/Daemon.otf", "projects/Demo/lingdev.toml", "projects/Demo/scenes/*.lscene", "projects/Demo/scripts/*.ling", "projects/CutDemo/lingdev.toml", "projects/CutDemo/scenes/*.lscene", "projects/CutDemo/scripts/*.ling", "projects/MenuDemo/lingdev.toml", "projects/MenuDemo/scenes/*.lscene", "projects/MenuDemo/scripts/*.ling"]

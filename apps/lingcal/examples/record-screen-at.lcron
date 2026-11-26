@@ -1,0 +1,18 @@
+# record-screen-at.lcron
+# Record the screen for one minute at a set time -- once. Handy to catch a
+# stream, a meeting, or a bug that only shows up at a certain hour.
+#
+# The recording goes to Videos/screenrec (the same recorder as PrtSc >
+# Record video); recording needs you signed in, like a screenshot.
+# Change the date and time below, Save and arm. After it has run, the job
+# has no more runs and simply stays in the list (disarm or delete it).
+
+job "Record the screen once"
+    once at 2026-12-01 20:00
+    missed   skip                         # no point recording later
+
+step heads = notify("Recording the screen for 60 s", sound: "soft")
+step rec   = screenrec(secs: 60)
+
+on_ok    notify("Screen recording saved: {rec.name} ({rec.size})")
+on_fail  notify("Screen recording failed: {error}", sound: "alarm")

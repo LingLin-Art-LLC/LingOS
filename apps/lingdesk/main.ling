@@ -1,0 +1,13 @@
+# Raspberry Pi entry for the shared LingOS desktop.
+use "./desktop"
+
+fn desktop_console(cmd) { os_console(cmd) return 0.0 }
+fn desktop_setup() { os_setup() return 0.0 }
+fn desktop_shell(cmd) { return os_shell(cmd) }
+fn desktop_terminal(w, h) { term_open(w, h) return 0.0 }
+fn desktop_tick() { return 0.0 }
+
+bind start = do {
+    os_boot()
+    desktop_main()
+}

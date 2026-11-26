@@ -1,0 +1,17 @@
+# daily-reminder.lcron
+# A reminder toast every weekday morning, with a chime.
+#
+# remind() shows a desktop toast with Open / Snooze 5 min / Dismiss --
+# over any app, whether LingCal is open or not. Notices and sounds are
+# yours only: the job waits while you are signed out or the screen is
+# locked, and `missed catchup` shows it once when you come back.
+
+job "Morning reminder"
+    weekdays at 08:45                     # = cron 45 8 * * 1-5
+    missed   catchup                      # the PC was off at 08:45: remind me when it starts
+
+# {date} becomes today's date, e.g. 2026-11-16
+step morning = remind("Stand-up at 09:30 -- today is {date}", sound: "chime")
+
+# (for a one-off reminder, use LingCal itself: an event with a reminder, or
+#  Ctrl+K and type: remind me at 6pm call mom)

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
+LINGOS_ROOT="${LINGOS_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 # Audio verification: boot with an AC'97 device whose output QEMU records
 # to a host WAV, get to the desktop (boot jingle fires after login), let it
 # play, then assert the jingle's actual pentatonic frequencies appear in
 # the recording -- the audio equivalent of the screendump rule.
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)/out"; mkdir -p "$DIR"
-ISO=/mnt/c/Users/User/Programs/LingOS/dist/lingos-x86_64.iso
-DISK=/mnt/c/Users/User/Programs/LingOS/dist/lingos-test-disk.img
+ISO=${LINGOS_ROOT}/dist/lingos-x86_64.iso
+DISK=${LINGOS_ROOT}/dist/lingos-test-disk.img
 WAV="$DIR/boot-audio.wav"
 rm -f "$WAV"
 

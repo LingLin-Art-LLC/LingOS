@@ -1,0 +1,13 @@
+# LingOS for Raspberry Pi 5 with its desktop and LingModeler (../LingModeler) compiled into the same image as a
+# built-in app (start menu / dock "M"; Ctrl+Q returns to the desktop). It runs on the in-kernel Ling runtime
+# (lingrt / lingapp): polygons are scan-converted in Ling, image export is unavailable, files come from the
+# embedded table (read-only until the SD card driver lands).
+#   ling build kernel/rpi-lingmodeler --platform rpi --out dist
+[project]
+name = "lingos-lingmodeler-rpi"
+version = "0.1.0"
+entry = "../../apps/lingdesk/main.ling"
+kind = "kernel"
+bundle_app = "lingmodeler:../../../LingModeler/ling/main_os.ling"
+embed_root = "../../../LingModeler"
+includes = ["assets/font.ttf", "assets/fonts/DaemonSans.ttf", "examples/*.lmesh", "examples/*.ling", "examples/*.svg"]

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
+LINGOS_ROOT="${LINGOS_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 # THE package-manager end-to-end test: a real HTTP server on the host
 # serves catalog.txt + a real .lpkg; the guest's lingfu syncs the catalog,
 # downloads the package over its own TCP stack, unpacks, and `cat`s an
 # installed file. Every byte crosses the emulated wire.
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)/out"; mkdir -p "$DIR"
-ISO=/mnt/c/Users/User/Programs/LingOS/dist/lingos-x86_64.iso
-DISK=/mnt/c/Users/User/Programs/LingOS/dist/lingos-test-disk.img
+ISO=${LINGOS_ROOT}/dist/lingos-x86_64.iso
+DISK=${LINGOS_ROOT}/dist/lingos-test-disk.img
 
 cd "$(dirname "$DIR")/repo"
 python3 -m http.server 8000 --bind 127.0.0.1 >/dev/null 2>&1 &

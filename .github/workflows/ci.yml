@@ -1,76 +1,160 @@
 name: CI
 
+# LingOS: build every kernel, package them like a real release, boot them in QEMU.
+#
+#   push / pull request : x86_64 kernels (Rescue text, Install text + GUI, Live desktop) + the UEFI
+#                         loader -> GRUB/UEFI hybrid ISO; the Raspberry Pi kernel; then boot both in
+#                         QEMU and assert on serial markers (live/boot-test.sh). "Compiles" is not
+#                         enough for a kernel: one that triple-faults looks identical until booted.
+#   tag v*              : additionally the Raspberry Pi studio kernel + SD boot image, and a GitHub
+#                         Release with the ISO, the raw kernels and the Pi image.
+#
+# Workspace layout (= a developer machine; the kernel manifests bundle the apps by relative path,
+# e.g. kernel/x86_64-wm/Ling.toml -> ../../../LingStationX, and ling/crates/ling-kernel ->
+# ../../../bring-browser):
+#   $GITHUB_WORKSPACE/{LingOS, ling, bring-browser, horizon-browser, ling-messenger, LingStationX,
+#                      LingDev, LingModeler, ling-wallet, ling-coder, LingApps/ling-sys,
+#                      LingApps/ling-arcade, LingForFun, LingAnime, LingDiffusion}
+#
+# The kernels build with the PINNED nightly from setup-ling (`ling build --platform kernel|rpi`
+# runs `cargo +nightly -Z build-std` against the custom x86_64-lingos.json target).
+#
+# No lingfu step: LingOS is an OS image, not a lingfu package (its manifests are [project]
+# kernels, which `lingfu publish` does not read). The apps publish themselves from their repos.
+
 on:
   push:
+    branches: [master, main]
+    tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      ling_ref: { description: "branch / tag of LingLin-Art-LLC/ling to build with", default: "master" }
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
-  boot-test:
-    # "Compiles cleanly" is necessary and not sufficient for a kernel — this
-    # job builds both LingOS kernels, packages them the same way a real
-    # release does (GRUB ISO / SD card image), and actually boots each one
-    # in QEMU, asserting on serial markers that only appear once the shell
-    # is genuinely up (see live/boot-test.sh). A kernel that compiles but
-    # triple-faults looks identical to a working one until something checks.
+  lingos:
     runs-on: ubuntu-latest
+    timeout-minutes: 300
     steps:
-      - name: Checkout LingOS
-        uses: actions/checkout@v4
-        with:
-          path: ling-os
-
-      - name: Checkout Ling compiler
-        uses: actions/checkout@v4
-        with:
-          repository: taellinglin/Ling
-          path: ling-lang
-
-      - name: Install system toolchain
+      # the build trees of the kernels (one cargo project per kernel + every bundled app's AOT
+      # object) and the ling target dir together need more than the ~14 GB a runner starts with
+      - name: Free disk space
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            nasm qemu-system-x86 qemu-system-arm xorriso mtools \
-            grub-pc-bin grub-common gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/local/.ghcup || true
+          df -h /
 
-      - name: Install Rust toolchains
+      - uses: actions/checkout@v4
+        with: { path: LingOS }
+
+      # the apps the desktop images bundle ([app.*] sections of kernel/x86_64-wm and kernel/rpi-studio)
+      - { uses: actions/checkout@v4, with: { repository: "LingLin-Art-LLC/LingStationX",    path: LingStationX } }
+      - { uses: actions/checkout@v4, with: { repository: "LingLin-Art-LLC/LingDev",         path: LingDev } }
+      - { uses: actions/checkout@v4, with: { repository: "LingLin-Art-LLC/LingModeler",     path: LingModeler } }
+      - { uses: actions/checkout@v4, with: { repository: "LingLin-Art-LLC/ling-wallet",     path: ling-wallet } }
+      - { uses: actions/checkout@v4, with: { repository: "LingLin-Art-LLC/ling-coder",      path: ling-coder } }
+      - { uses: actions/checkout@v4, with: { repository: "LingLin-Art-LLC/ling-sys",        path: LingApps/ling-sys } }
+      - { uses: actions/checkout@v4, with: { repository: "LingLin-Art-LLC/ling-arcade",     path: LingApps/ling-arcade } }
+      - { uses: actions/checkout@v4, with: { repository: "LingLin-Art-LLC/LingAnime",       path: LingAnime } }
+      - { uses: actions/checkout@v4, with: { repository: "LingLin-Art-LLC/LingDiffusion",   path: LingDiffusion } }
+      - { uses: actions/checkout@v4, with: { repository: "LingLin-Art-LLC/horizon-browser", path: horizon-browser } }
+      - { uses: actions/checkout@v4, with: { repository: "LingLin-Art-LLC/ling-messenger",  path: ling-messenger } }
+      # FLY for FUN's public repo may not exist (held back, see the public-release report); the
+      # next step then drops its [app.lingforfun] section instead of failing the build
+      - uses: actions/checkout@v4
+        continue-on-error: true
+        with: { repository: "LingLin-Art-LLC/LingForFun", path: LingForFun }
+
+      - name: Drop bundled apps whose repo is not checked out
+        working-directory: LingOS
         run: |
-          rustup toolchain install stable nightly --profile minimal
-          rustup default stable
-          rustup target add x86_64-unknown-none aarch64-unknown-none --toolchain nightly
-          rustup component add rust-src --toolchain nightly
+          python3 - <<'EOF'
+          import glob, os, re
+          for m in glob.glob("kernel/*/Ling.toml"):
+              kdir = os.path.dirname(m)
+              text = open(m, encoding="utf-8").read()
+              parts = re.split(r"(?m)^(?=\[)", text)
+              keep = []
+              for p in parts:
+                  r = re.search(r'(?m)^root\s*=\s*"([^"]+)"', p) if p.startswith("[app.") else None
+                  if r and not os.path.isdir(os.path.normpath(os.path.join(kdir, r.group(1)))):
+                      print(f"{m}: dropping {p.splitlines()[0]} ({r.group(1)} not checked out)")
+                      continue
+                  keep.append(p)
+              open(m, "w", encoding="utf-8").write("".join(keep))
+          EOF
 
-      - name: Cache cargo registry and build artifacts
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ling-lang/target
-            ling-os/kernel/*/.ling-build
-          key: ${{ runner.os }}-cargo-${{ hashFiles('ling-lang/Cargo.lock') }}
+      - uses: LingLin-Art-LLC/ling/.github/actions/setup-ling@master
+        with: { kernel: "true", ling-ref: "${{ inputs.ling_ref || 'master' }}" }
 
-      - name: Build ling compiler
-        working-directory: ling-lang
-        run: cargo build --release --bin ling
-
-      - name: Build x86_64 Live + Install kernels
-        working-directory: ling-os
+      - name: Build the x86_64 kernels (Rescue, Install text + GUI, Live desktop)
+        working-directory: LingOS
         run: |
-          LING=../ling-lang/target/release/ling
-          $LING build kernel/x86_64 --platform kernel --out dist
-          $LING build kernel/x86_64-installer --platform kernel --out dist
+          for k in x86_64 x86_64-installer x86_64-installer-gui x86_64-wm; do
+            "$LING" build kernel/$k --platform kernel --out dist
+            # the incremental/deps trees are only cache: drop them so the disk does not fill up
+            rm -rf kernel/$k/.ling-build/*/target/*/release/deps kernel/$k/.ling-build/*/target/*/release/incremental
+          done
+          ls -la dist/kernel
 
-      - name: Build aarch64 (Raspberry Pi) kernel
-        working-directory: ling-os
-        run: ../ling-lang/target/release/ling build kernel/rpi --platform rpi --out dist
+      - name: Build the UEFI loader (bootloader/uefi -> lingboot.efi)
+        working-directory: LingOS/bootloader/uefi
+        run: cargo +nightly build --release --target x86_64-unknown-uefi -Z build-std=core,compiler_builtins -Z build-std-features=compiler-builtins-mem
 
-      - name: Package x86_64 GRUB ISO
-        working-directory: ling-os
+      - name: Package the ISO (GRUB BIOS + LingOS UEFI loader, disk-install payload)
+        working-directory: LingOS
         run: bash live/build-iso-x86_64.sh
 
-      - name: Boot both kernels in QEMU and assert on serial markers
-        working-directory: ling-os
+      - name: Build the Raspberry Pi kernel
+        working-directory: LingOS
+        run: '"$LING" build kernel/rpi --platform rpi --out dist'
+
+      - name: Boot both in QEMU and assert on serial markers
+        working-directory: LingOS
         run: bash live/boot-test.sh
+
+      - name: Build the Raspberry Pi studio kernel + SD boot image
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: LingOS
+        run: |
+          "$LING" build kernel/rpi-studio --platform rpi --out dist-studio
+          mkdir -p dist/rpi && cp dist-studio/rpi/kernel8.img dist/rpi/kernel8.img
+          bash live/build-sdcard-rpi.sh
+
+      - name: Collect release files
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: LingOS
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mkdir -p ../publish
+          cp dist/lingos-x86_64.iso "../publish/lingos-$v-x86_64.iso"
+          tar -C dist/kernel -czf "../publish/lingos-$v-x86_64-kernels.tar.gz" .
+          cp dist/rpi/kernel8.img "../publish/lingos-$v-rpi5-kernel8.img"
+          cp live/config.txt "../publish/lingos-$v-rpi5-config.txt"
+          if [ -f dist/lingos-rpi-boot.img ]; then gzip -c dist/lingos-rpi-boot.img > "../publish/lingos-$v-rpi5-boot.img.gz"; fi
+          (cd ../publish && sha256sum * > SHA256SUMS)
+          ls -la ../publish
+
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: publish/*
+          generate_release_notes: true
+          body: |
+            **Downloads**
+            - `lingos-*-x86_64.iso` -- hybrid BIOS/UEFI ISO: write it to a USB stick (Rufus / `dd`) or boot it in a VM. Live desktop, installer, rescue shell.
+            - `lingos-*-x86_64-kernels.tar.gz` -- the raw Multiboot2 kernel ELFs.
+            - `lingos-*-rpi5-boot.img.gz` -- Raspberry Pi FAT boot image (kernel8.img + config.txt). Real hardware also needs the Pi firmware files (start4.elf / fixup4.dat etc.) from https://github.com/raspberrypi/firmware on the card.
 
       - name: Upload boot artifacts on failure
         if: failure()
@@ -78,6 +162,6 @@ jobs:
         with:
           name: lingos-boot-artifacts
           path: |
-            ling-os/dist/lingos-x86_64.iso
-            ling-os/dist/rpi/kernel8.img
+            LingOS/dist/lingos-x86_64.iso
+            LingOS/dist/rpi/kernel8.img
           retention-days: 7

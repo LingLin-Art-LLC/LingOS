@@ -1,0 +1,110 @@
+# FLY for FUN (../LingForFun) on LingOS: the real client, compiled into the image.
+# The game itself is untouched -- this only supplies what its desktop launcher
+# (client/play.ps1) prepends to the source: an empty website session (a desktop
+# launch is logged out; the boot gate asks for name + password) and the
+# native-desktop flag display.ling reads. Its assets live on the data disk
+# under home/<user>/Programs/LingForFun/assets (copied by
+# live/lingforfun-assets.py), which relative reads resolve to.
+
+바인드 웹세션이름 = ""
+바인드 웹세션토큰 = ""
+바인드 __lffNative = st_set("native_desktop", 1.0)
+# the kernel has hyper_warp (drivers/g3d_host.rs): models stand on the ground the lens draws
+바인드 __lffHyperWarp = st_set("eng_hyper_warp", 1.0)
+# the kernel g3d has the pfx_* particle system (pixel kinds 3-7 from kernel build #5)
+바인드 __lffParticles = st_set("eng_particles", 1.0)
+# the kernel has the Settings window's newer engine builtins: ui_slider, audio_music_volume /
+# audio_sfx_volume (Music and Sound effects sliders under the master), gpu_adapters /
+# gpu_render_device (none: LingOS renders on the CPU cores)
+바인드 __lffEngSettings = st_set("eng_settings", 1.0)
+# the kernel g3d has the post chain's colour grade (set_color_grade / _mix / set_color_cycle, g3d_post.rs),
+# so Settings > Color grade (LUT) and its colour flow apply here too; FXAA and DoF need no flag
+바인드 __lffGrade = st_set("eng_grade", 1.0)
+
+# settings.cfg written by an older LingOS kernel (no ui_slider: opening Sound & BGM stored
+# "vol_master=()" etc., read back as 0 = a silent game): those lines are dropped so the
+# defaults (master 70 %, music + effects 100 %) come back
+fn __lff_heal_settings() {
+    if file_exists("settings.cfg") == false {
+        return 0.0
+    }
+    바인드 lines = split(read_file("settings.cfg"), "\n")
+    바인드 out = ""
+    바인드 dropped = 0
+    바인드 idx = 0
+    while idx < len(lines) {
+        바인드 ln = lines[idx]
+        if str_contains(ln, "=()") || str_contains(ln, "=NaN") || str_contains(ln, "=nan") {
+            바인드 dropped = dropped + 1
+        } else {
+            if ln != "" {
+                바인드 out = out + ln + "\n"
+            }
+        }
+        바인드 idx = idx + 1
+    }
+    if dropped > 0 {
+        write_file("settings.cfg", out)
+        print("lingforfun: settings.cfg had " + num_str(dropped) + " unreadable values (old kernel); defaults restored")
+    }
+    return 0.0
+}
+바인드 __lffHeal = __lff_heal_settings()
+
+# The Raspberry Pi 5 profile (this game only; another program starts at the kernel defaults): the client
+# reads st "lingos_pi" to lock its anti-aliasing / FXAA / depth-of-field / bloom off, the 3-D viewport
+# renders at half resolution and is upscaled 2x (the UI, text, labels and mouse stay in native window
+# pixels), and the kernel renderer draws none of those four effects.
+fn __lff_pi_profile() {
+    if str_contains(os_platform(), "rpi") {
+        st_set("lingos_pi", 1.0)
+        st_set("fxaa_on", 0.0)
+        st_set("dof_on", 0.0)
+        g3d_scale(0.5)
+    }
+    return 0.0
+}
+바인드 __lffPi = __lff_pi_profile()
+
+# The x86 profile: the 3-D renders at the frame's full resolution (the kernel's
+# automatic half-scale made the world blocky; it has the cores to spare), and
+# the frame is the display's NATIVE resolution (1920x1080 on a 1080p screen, no
+# stretch) unless the in-game Settings > Display > Render resolution saved
+# another choice (1080p / 900p / 720p ... = the render scale; the game's
+# "Automatic" judged the CPU by the loading screen's first frames (1 fps) and
+# dropped to 540p, so it is not the default). The HUD stays in display pixels
+# either way (the kernel's ui_begin layer), so text is crisp at any render height.
+fn __lff_x86_profile() {
+    if str_contains(os_platform(), "rpi") {
+        return 0.0
+    }
+    st_set("cfg.res", 0.0 - 1.0)
+    g3d_scale(1.0)
+    # until 2026-11 this profile pinned 720p and the kernel capped every render
+    # height at 720, so a saved "res=720" is that old default, not a choice:
+    # moved to native once (the marker keeps a later deliberate 720p)
+    if file_exists("native-res.v1") == false {
+        if file_exists("settings.cfg") {
+            바인드 cfgText = read_file("settings.cfg")
+            if str_contains(cfgText, "\nres=720\n") {
+                write_file("settings.cfg", str_replace(cfgText, "\nres=720\n", "\nres=-1\n"))
+                print("lingforfun: render resolution 720p (the old LingOS default) -> native")
+            }
+        }
+        write_file("native-res.v1", "1\n")
+    }
+    return 0.0
+}
+바인드 __lffX86 = __lff_x86_profile()
+
+# An Esc the game does not use parks it (back to the desktop, still running: the
+# taskbar and Task Manager list it) instead of LingOS closing it.
+fn __lff_esc_parks() {
+    os_option("esc_minimizes", 1.0)
+    return 0.0
+}
+바인드 __lffEsc = __lff_esc_parks()
+# (no "render_auto": its CPU-bound probing flips 720p/900p/1080p every few
+# seconds here; LingOS keeps the frame at the chosen height -- native by default)
+
+use "../../../LingForFun/client/src/생성"

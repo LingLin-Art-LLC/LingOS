@@ -24,8 +24,6 @@ LINGOS_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 DIST_DIR="$LINGOS_ROOT/dist"
 IMG_OUT="$DIST_DIR/lingos-rpi-boot.img"
-IMG_SIZE_MB=64
-
 KERNEL_IMG="$DIST_DIR/rpi/kernel8.img"
 if [ ! -f "$KERNEL_IMG" ]; then
     echo "error: expected kernel8.img not found at $KERNEL_IMG" >&2
@@ -34,7 +32,13 @@ if [ ! -f "$KERNEL_IMG" ]; then
     exit 1
 fi
 
-echo "==> assembling FAT32 boot partition image"
+# The boot partition is sized to the kernel (the studio images with their fonts and sample
+# projects are past 64 MB): kernel8.img + 32 MB of room, rounded up to 16 MB, at least 64 MB.
+KERNEL_MB=$(( ( $(stat -c %s "$KERNEL_IMG") + 1048575 ) / 1048576 ))
+IMG_SIZE_MB=$(( ( (KERNEL_MB + 32 + 15) / 16 ) * 16 ))
+[ "$IMG_SIZE_MB" -lt 64 ] && IMG_SIZE_MB=64
+
+echo "==> assembling FAT32 boot partition image (${IMG_SIZE_MB} MB for a ${KERNEL_MB} MB kernel)"
 mkdir -p "$DIST_DIR"
 rm -f "$IMG_OUT"
 truncate -s "${IMG_SIZE_MB}M" "$IMG_OUT"

@@ -1,0 +1,17 @@
+# hitch-report-to-usb.lcron
+# Every hour: append LingOS's hitch report (frames that took too long, and
+# why) to a text file on a USB stick -- for chasing a stutter over a day.
+#
+# shell("...") runs one of the shared LingOS shell commands (the same ones
+# SSH and the Commands view offer): hitches, hwinfo, report, perf, df ...
+# Its output is the step's .out. "/media/usb0/..." is the first USB stick.
+
+job "Hitch report to USB"
+    every 1h
+    missed   skip
+
+step rep  = shell("hitches")
+step save = write("== {date} {time} ==\n{rep.out}\n", "/media/usb0/lingos-hitches-{date}.txt", append: yes)
+
+# no stick plugged in? a notice says so (and the next hour tries again)
+on_fail  notify("No hitch report: {error} -- is the USB stick in?", sound: "soft")

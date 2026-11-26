@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+LINGOS_ROOT="${LINGOS_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 # Interaction test: boot to desktop, open the Applications menu (brand
 # corner), pick "horizon (box-model browser)", type a URL into its
 # always-focused address bar, Enter, screendump. Verifies horizon-browser's
@@ -16,8 +17,8 @@
 # keypress (confirmed empirically: it types a literal ';').
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)/out"; mkdir -p "$DIR"
-ISO=/mnt/c/Users/User/Programs/LingOS/dist/lingos-x86_64.iso
-DISK=/mnt/c/Users/User/Programs/LingOS/dist/lingos-test-disk.img
+ISO=${LINGOS_ROOT}/dist/lingos-x86_64.iso
+DISK=${LINGOS_ROOT}/dist/lingos-test-disk.img
 SERIAL="$DIR/serial-horizon.log"
 
 cd "$(dirname "$0")/horizon-fixtures"

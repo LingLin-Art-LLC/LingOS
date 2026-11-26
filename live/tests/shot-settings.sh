@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
+LINGOS_ROOT="${LINGOS_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 # Interaction test: boot to desktop, click the dock's Settings icon with
 # scripted PS/2 mouse moves, switch UI theme with Right arrow (Dusk ->
 # Daylight), screendump. Verifies mouse hit-testing, the Settings content
 # renderer, and live theme switching end to end.
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)/out"; mkdir -p "$DIR"
-ISO=/mnt/c/Users/User/Programs/LingOS/dist/lingos-x86_64.iso
-DISK=/mnt/c/Users/User/Programs/LingOS/dist/lingos-test-disk.img
+ISO=${LINGOS_ROOT}/dist/lingos-x86_64.iso
+DISK=${LINGOS_ROOT}/dist/lingos-test-disk.img
 SERIAL="$DIR/serial-settings.log"
 
 {

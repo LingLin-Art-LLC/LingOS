@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
+LINGOS_ROOT="${LINGOS_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 # Verify the Files window: boot to desktop, click the dock's F icon,
 # screendump the lingfs listing, then Enter on the first entry.
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)/out"; mkdir -p "$DIR"
-ISO=/mnt/c/Users/User/Programs/LingOS/dist/lingos-x86_64.iso
-DISK=/mnt/c/Users/User/Programs/LingOS/dist/lingos-test-disk.img
+ISO=${LINGOS_ROOT}/dist/lingos-x86_64.iso
+DISK=${LINGOS_ROOT}/dist/lingos-test-disk.img
 
 {
     sleep 24

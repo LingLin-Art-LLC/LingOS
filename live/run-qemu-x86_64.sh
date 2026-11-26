@@ -5,6 +5,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ISO="${1:-$SCRIPT_DIR/../dist/lingos-x86_64.iso}"
 DISK="$SCRIPT_DIR/../dist/lingos-test-disk.img"
+DATA_DISK="${2:-$SCRIPT_DIR/../dist/lingforfun-data.img}"
 
 if [ ! -f "$ISO" ]; then
     echo "error: ISO not found at $ISO — run build-iso-x86_64.sh first" >&2
@@ -22,8 +23,13 @@ fi
 # real installed system always has a real disk. Reused (not recreated)
 # across runs, matching real media persisting between boots.
 if [ ! -f "$DISK" ]; then
-    echo "==> creating $DISK (64M scratch disk for lingfs)"
-    truncate -s 64M "$DISK"
+    echo "==> creating $DISK (512M scratch disk for accounts and settings)"
+    truncate -s 512M "$DISK"
+elif [ "$(stat -c%s "$DISK")" -lt 536870912 ]; then
+    # Grow old 64M test disks without discarding their contents. lingfs starts
+    # at 128 MiB, so those disks could not persist accounts or Settings.
+    echo "==> growing $DISK to 512M for accounts and settings"
+    truncate -s 512M "$DISK"
 fi
 
 # -nic user,model=e1000: explicit rather than relying on QEMU's
@@ -31,4 +37,8 @@ fi
 # target, but that's changed across versions before). The "user"/SLIRP
 # backend does real NAT, so this also reaches the actual internet from
 # inside the VM -- needed for anything past the driver/link-up self-test.
-exec qemu-system-x86_64 -cdrom "$ISO" -drive file="$DISK",format=raw,if=ide,index=0 -serial stdio -m 256M -nic user,model=e1000
+EXTRA=()
+if [ -f "$DATA_DISK" ]; then
+    EXTRA=(-drive "file=$DATA_DISK,format=raw,if=ide,index=1")
+fi
+exec qemu-system-x86_64 -cdrom "$ISO" -drive file="$DISK",format=raw,if=ide,index=0 "${EXTRA[@]}" -serial stdio -m 2G -nic user,model=e1000

@@ -1,0 +1,13 @@
+# The x86_64 LingOS desktop with LingModeler (../LingModeler) as its built-in app (Applications menu ->
+# the built-in app entry), for QEMU / VirtualBox / real PCs. The app is the real LingModeler, compiled
+# from ling/main_os.ling (generated from main.ling by tools/make_os_entry.py).
+#   ling build kernel/x86_64-lingmodeler --platform kernel --out dist
+[project]
+name = "lingos-lingmodeler-x86_64"
+version = "0.1.0"
+entry = "main.ling"
+kind = "kernel"
+graphics = true
+bundle_app = "lingmodeler:../../../LingModeler/ling/main_os.ling"
+embed_root = "../../../LingModeler"
+includes = ["assets/font.ttf", "assets/fonts/DaemonSans.ttf", "examples/*.lmesh", "examples/*.ling", "examples/*.svg"]

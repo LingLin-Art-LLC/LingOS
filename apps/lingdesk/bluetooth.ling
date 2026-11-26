@@ -1,0 +1,659 @@
+# Bluetooth: Settings > Bluetooth, the Bluetooth devices window and the notice banner.
+# The radio itself lives in the kernel (drivers/bluetooth.rs + the ling-bt host stack). It
+# runs ONLY while a user is signed in with the screen unlocked: the desktop reports its lock
+# state every frame with os_bt_session, and locking / signing out turns the radio off.
+#
+# The devices window is built exactly like the Wi-Fi window: the scan list with Pair /
+# Rescan / Forget / Block / Blocked (N), the Blocked view with Unblock / Back, the same
+# pill buttons, rows and keys (b: block, v: blocked, r: rescan, f: forget, u / Enter:
+# unblock, Esc: back). Pairing questions (the number to compare, the passkey to type) take
+# the place of the buttons, like the Wi-Fi password prompt.
+#
+# Rows from the kernel: os_bt_devices() "addr<TAB>name<TAB>kind<TAB>rssi<TAB>flags" (flags: b
+# blocked, p paired, l LE), os_bt_paired() "addr<TAB>name<TAB>kind<TAB>security<TAB>input<TAB>
+# state", os_bt_blocked() "addr<TAB>name" (or "*<TAB>pattern" for a blocked name pattern).
+# Actions: os_bt_do(op, arg) returns a message, "!reason" on failure.
+
+bind BTW_W = 600.0
+bind BTW_H = 470.0
+bind BTW_ROW = 36.0
+bind BTS_ROW = 46.0
+
+fn bt_field(row, k) {
+    bind parts = str_split(row, "\t")
+    if k < len(parts) { return list_get(parts, k) }
+    return ""
+}
+
+fn bt_win_open() {
+    return st_get("btw_win", 0.0) > 0.5
+}
+
+fn bt_open(w, h, blocked) {
+    st_set("btw_win", 1.0)
+    win_raise("bluetooth")
+    st_set("bluetooth_x", floor((w - BTW_W) / 2.0) + 30.0)
+    st_set("bluetooth_y", floor((h - BTW_H) / 2.0 - 10.0))
+    st_set("btw_sel", 0.0)
+    st_set("btw_msg", "")
+    bt_refresh()
+    if blocked {
+        st_set("btw_mode", "blocked")
+    } else {
+        st_set("btw_mode", "list")
+        if bt_is_on() { bt_rescan() }
+    }
+    return 0.0
+}
+
+fn bt_close() {
+    st_set("btw_win", 0.0)
+    return 0.0
+}
+
+fn bt_status() {
+    if os_uptime() - st_get("bts_t", 0.0 - 9.0) > 0.5 {
+        st_set("bts", os_bt_status())
+        st_set("bts_t", os_uptime())
+    }
+    return st_get("bts", "")
+}
+
+fn bt_is_on() {
+    bind s = bt_status()
+    return str_starts_with(s, "on") || str_starts_with(s, "starting") || str_starts_with(s, "loading")
+}
+
+fn bt_msg(r) {
+    st_set("btw_msg", str_replace(r, "!", ""))
+    st_set("bts_t", 0.0 - 9.0)
+    bt_refresh()
+    return 0.0
+}
+
+fn bt_rescan() {
+    st_set("btw_scan_t", os_uptime())
+    return bt_msg(os_bt_do("scan", "10"))
+}
+
+fn bt_scanning() {
+    return os_uptime() - st_get("btw_scan_t", 0.0 - 99.0) < 12.0
+}
+
+fn bt_bview() {
+    return st_get("btw_mode", "") == "blocked"
+}
+
+fn bt_refresh() {
+    st_set("btw_rows_t", 0.0 - 9.0)
+    return 0.0
+}
+
+# Kernel lists, read twice a second (the scan list grows while the radio listens).
+fn bt_pull() {
+    if os_uptime() - st_get("btw_rows_t", 0.0 - 9.0) > 0.5 {
+        st_set("btw_all", os_bt_devices())
+        st_set("btw_brows", os_bt_blocked())
+        st_set("btw_paired", os_bt_paired())
+        st_set("btw_showb", sel(os_bt_show_blocked(), 1.0, 0.0))
+        st_set("btw_rows_t", os_uptime())
+    }
+    return 0.0
+}
+
+# The scan as shown: blocked devices only with "show blocked".
+fn bt_rows() {
+    bt_pull()
+    bind all = st_get("btw_all", [])
+    if st_get("btw_showb", 0.0) > 0.5 { return all }
+    bind out = []
+    bind i = 0.0
+    while i < len(all) {
+        if str_find(bt_field(list_get(all, i), 4.0), "b") < 0.0 { bind out = list_push(out, list_get(all, i)) }
+        bind i = i + 1.0
+    }
+    return out
+}
+
+fn bt_hidden() {
+    bt_pull()
+    if st_get("btw_showb", 0.0) > 0.5 { return 0.0 }
+    return len(st_get("btw_all", [])) - len(bt_rows())
+}
+
+fn bt_blocked() {
+    bt_pull()
+    return st_get("btw_brows", [])
+}
+
+fn bt_paired() {
+    bt_pull()
+    return st_get("btw_paired", [])
+}
+
+fn bt_view_rows() {
+    if bt_bview() { return bt_blocked() }
+    return bt_rows()
+}
+
+fn bt_sel_row() {
+    bind rows = bt_view_rows()
+    bind i = st_get("btw_sel", 0.0)
+    if i < 0.0 || i >= len(rows) { return "" }
+    return list_get(rows, i)
+}
+
+# Pair with the selected device (Pair button / Enter / double-click).
+fn bt_pair_sel() {
+    bind row = bt_sel_row()
+    if row == "" { return 0.0 }
+    if str_find(bt_field(row, 4.0), "b") >= 0.0 { return bt_msg("!blocked -- unblock it first") }
+    return bt_msg(os_bt_do("pair", bt_field(row, 0.0)))
+}
+
+# Forget = remove the bond (the keys are deleted).
+fn bt_forget_sel() {
+    bind row = bt_sel_row()
+    if row == "" { return 0.0 }
+    return bt_msg(os_bt_do("remove", bt_field(row, 0.0)))
+}
+
+# Block the selected device (Block button / b): it disappears from the list.
+fn bt_block_sel() {
+    bind row = bt_sel_row()
+    if row == "" { return 0.0 }
+    bt_msg(os_bt_do("block", bt_field(row, 0.0)))
+    bind n = len(bt_rows())
+    st_set("btw_sel", max(0.0, min(st_get("btw_sel", 0.0), n - 1.0)))
+    return 0.0
+}
+
+# Unblock the selected row of the Blocked view (Unblock button / u / Enter).
+fn bt_unblock_sel() {
+    bind rows = bt_blocked()
+    bind i = st_get("btw_sel", 0.0)
+    if i < 0.0 || i >= len(rows) { return 0.0 }
+    bind row = list_get(rows, i)
+    if bt_field(row, 0.0) == "*" {
+        bt_msg(os_bt_do("unblock-name", bt_field(row, 1.0)))
+    } else {
+        bt_msg(os_bt_do("unblock", bt_field(row, 0.0)))
+    }
+    st_set("btw_sel", max(0.0, min(i, len(rows) - 2.0)))
+    return 0.0
+}
+
+# Into the Blocked view, or back to the devices (which rescans, like Wi-Fi).
+fn bt_blocked_view(on) {
+    st_set("btw_sel", 0.0)
+    if on {
+        st_set("btw_mode", "blocked")
+        st_set("btw_msg", "")
+    } else {
+        st_set("btw_mode", "list")
+        if bt_is_on() { bt_rescan() }
+    }
+    return 0.0
+}
+
+fn bt_max_rows() {
+    return floor((BTW_H - TB - 12.0 - 96.0 - 62.0) / BTW_ROW)
+}
+
+fn bt_first_row() {
+    bind rows = bt_view_rows()
+    bind maxr = bt_max_rows()
+    return max(0.0, min(st_get("btw_sel", 0.0) - maxr + 1.0, len(rows) - maxr))
+}
+
+fn bt_list_y() {
+    return st_get("bluetooth_y", 0.0) + TB + 12.0 + 96.0
+}
+
+# Button rectangles [x, y, w] by name (the Wi-Fi window's places).
+fn bt_btn(name) {
+    bind x = st_get("bluetooth_x", 0.0)
+    bind y = st_get("bluetooth_y", 0.0)
+    bind by = y + BTW_H - 46.0
+    if name == "pair" { return [x + 16.0, by, 108.0] }
+    if name == "rescan" { return [x + 134.0, by, 96.0] }
+    if name == "forget" { return [x + 240.0, by, 96.0] }
+    if name == "block" { return [x + 346.0, by, 88.0] }
+    if name == "blocked" { return [x + BTW_W - 16.0 - 136.0, by, 136.0] }
+    if name == "header" { return [x + BTW_W - 16.0 - 108.0, y + TB + 12.0 + 19.0, 108.0] }
+    if name == "yes" { return [x + BTW_W - 28.0 - 108.0, y + BTW_H - 86.0 + 32.0, 108.0] }
+    if name == "no" { return [x + BTW_W - 28.0 - 108.0 - 96.0, y + BTW_H - 86.0 + 32.0, 88.0] }
+    return [0.0, 0.0, 0.0]
+}
+
+fn bt_hit(mx, my, name) {
+    bind b = bt_btn(name)
+    return inside(mx, my, list_get(b, 0.0), list_get(b, 1.0), list_get(b, 2.0), 26.0)
+}
+
+# A Bluetooth rune: the two triangles of the logo, drawn with lines.
+fn bt_glyph(x, y, s, col) {
+    px_line(x, y - s, x, y + s, col)
+    px_line(x, y - s, x + s * 0.6, y - s * 0.45, col)
+    px_line(x + s * 0.6, y - s * 0.45, x - s * 0.55, y + s * 0.5, col)
+    px_line(x, y + s, x + s * 0.6, y + s * 0.45, col)
+    px_line(x + s * 0.6, y + s * 0.45, x - s * 0.55, y - s * 0.5, col)
+    return 0.0
+}
+
+fn bt_window(mx, my) {
+    bind x = st_get("bluetooth_x", 0.0)
+    bind y = st_get("bluetooth_y", 0.0)
+    bind focused = st_get("focus", "") == "bluetooth"
+    window_frame(x, y, BTW_W, BTW_H, "Bluetooth devices", focused)
+    bind on = bt_is_on()
+    bind msg = st_get("btw_msg", "")
+    bind status = bt_status()
+
+    # Header card: the radio's state and a Rescan / Turn on button.
+    bind hy = y + TB + 12.0
+    px_rrect(x + 12.0, hy, BTW_W - 24.0, 64.0, 8.0, C_DOCK)
+    px_rect(x + 12.0, hy + 8.0, 3.0, 48.0, sel(on, C_GOOD, C_BORDER))
+    bt_glyph(x + 44.0, hy + 32.0, 12.0, sel(on, accent(), C_BORDER))
+    if !os_bt_present() {
+        t8(x + 76.0, hy + 16.0, C_TEXT, "No Bluetooth controller found")
+        t8(x + 76.0, hy + 36.0, C_DIM, "Works with the Intel AX201 (USB 8087:0026)")
+    } else if on {
+        t8(x + 76.0, hy + 16.0, C_TEXT, "Bluetooth is on")
+        t8(x + 76.0, hy + 36.0, C_DIM, str_slice(sel(msg == "", status, msg), 0.0, 44.0))
+    } else {
+        t8(x + 76.0, hy + 16.0, C_TEXT, "Bluetooth is off")
+        t8(x + 76.0, hy + 36.0, C_DIM, str_slice(sel(msg == "", "turn it on to find devices", msg), 0.0, 44.0))
+    }
+    bind hb = bt_btn("header")
+    if os_bt_present() { wifi_pill(list_get(hb, 0.0), list_get(hb, 1.0), list_get(hb, 2.0), sel(on, "Rescan", "Turn on"), mx, my, false) }
+
+    # The list
+    bind bview = bt_bview()
+    bind rows = bt_view_rows()
+    bind head = sel(bt_scanning(), "SCANNING...", "NEARBY DEVICES" + sel(len(rows) > 0.5, "  " + num_str(len(rows)), ""))
+    if !bview && bt_hidden() > 0.5 && !bt_scanning() { bind head = head + "   (" + num_str(bt_hidden()) + " blocked hidden)" }
+    if bview { bind head = "BLOCKED DEVICES" + sel(len(rows) > 0.5, "  " + num_str(len(rows)), "") }
+    t8(x + 16.0, hy + 78.0, C_DIM, head)
+    bind ly = bt_list_y()
+    if len(rows) < 0.5 {
+        bind why = sel(bt_scanning(), "looking for devices -- put yours in pairing mode", sel(on, "none found yet -- Rescan", "Bluetooth is off"))
+        if bview { bind why = "no blocked devices -- select one and press Block to hide it" }
+        px_rrect(x + 12.0, ly, BTW_W - 24.0, 32.0, 6.0, C_DOCK)
+        t8(x + 24.0, ly + 12.0, C_DIM, why)
+    }
+    bind sel_i = st_get("btw_sel", 0.0)
+    bind maxr = bt_max_rows()
+    bind first = bt_first_row()
+    bind i = first
+    while i < len(rows) && i < first + maxr {
+        bind row = list_get(rows, i)
+        bind ry = ly + (i - first) * BTW_ROW
+        bind on_row = i == sel_i
+        bind hot = inside(mx, my, x + 12.0, ry, BTW_W - 24.0, 32.0)
+        px_rrect(x + 12.0, ry, BTW_W - 24.0, 32.0, 6.0, sel(on_row, accent(), sel(hot, C_TITLE, C_DOCK)))
+        bind fg = sel(on_row, C_PANEL, C_TEXT)
+        bind dim = sel(on_row, C_PANEL, C_DIM)
+        bind addr = bt_field(row, 0.0)
+        bind blocked_row = bview || str_find(bt_field(row, 4.0), "b") >= 0.0
+        if blocked_row {
+            # a blocked device: a struck-through dot and its name
+            px_ring(x + 34.0, ry + 16.0, 6.0, 1.5, sel(on_row, C_PANEL, C_BAD))
+            px_rect(x + 29.0, ry + 15.0, 11.0, 2.0, sel(on_row, C_PANEL, C_BAD))
+        } else {
+            bind rssi = to_number(bt_field(row, 3.0))
+            if rssi < 0.0 { wifi_bars(x + 24.0, ry + 8.0, rssi, on_row) }
+        }
+        if bview {
+            bind bname = bt_field(row, 1.0)
+            if addr == "*" { bind bname = "name contains \"" + bname + "\"" }
+            if bname == "" { bind bname = "unnamed device" }
+            if len(bname) > 34.0 { bind bname = str_slice(bname, 0.0, 32.0) + ".." }
+            t8(x + 58.0, ry + 12.0, fg, bname)
+            if addr != "*" { t8(x + BTW_W - 24.0 - 17.0 * 8.0, ry + 12.0, dim, addr) }
+        } else {
+            bind name = bt_field(row, 1.0)
+            if name == "" { bind name = addr }
+            if len(name) > 24.0 { bind name = str_slice(name, 0.0, 22.0) + ".." }
+            t8(x + 58.0, ry + 12.0, fg, name)
+            bind kind = bt_field(row, 2.0)
+            bind pw = len(kind) * 8.0 + 14.0
+            bind pxr = x + BTW_W - 24.0 - pw
+            px_rrect(pxr, ry + 7.0, pw, 18.0, 9.0, sel(on_row, 6065648.0, C_TITLE))
+            t8(pxr + 7.0, ry + 12.0, sel(on_row, C_TEXT, C_DIM), kind)
+            # the address when there is room beside a long kind ("gamepad (Xbox layout, Bluetooth LE)")
+            if pxr - 14.0 - 17.0 * 8.0 > x + 58.0 + len(name) * 8.0 + 76.0 { t8(pxr - 14.0 - 17.0 * 8.0, ry + 12.0, dim, addr) }
+            if str_find(bt_field(row, 4.0), "p") >= 0.0 {
+                px_disc(x + 58.0 + len(name) * 8.0 + 10.0, ry + 16.0, 3.0, sel(on_row, C_TEXT, C_GOOD))
+                t8(x + 58.0 + len(name) * 8.0 + 18.0, ry + 12.0, sel(on_row, C_TEXT, C_GOOD), "paired")
+            } else if str_find(bt_field(row, 4.0), "b") >= 0.0 {
+                t8(x + 58.0 + len(name) * 8.0 + 12.0, ry + 12.0, sel(on_row, C_TEXT, C_BAD), "blocked")
+            }
+        }
+        bind i = i + 1.0
+    }
+    if len(rows) > maxr {
+        bind track = maxr * BTW_ROW - 4.0
+        bind knob = max(20.0, track * maxr / len(rows))
+        bind ky = ly + (track - knob) * first / max(1.0, len(rows) - maxr)
+        px_rrect(x + BTW_W - 9.0, ly, 3.0, track, 1.5, C_BORDER)
+        px_rrect(x + BTW_W - 9.0, ky, 3.0, knob, 1.5, C_DIM)
+    }
+
+    # Bottom: a pairing question, or the buttons
+    bind pr = os_bt_prompt()
+    if pr != "" {
+        bind by = y + BTW_H - 86.0
+        px_rrect(x + 12.0, by, BTW_W - 24.0, 72.0, 8.0, C_DOCK)
+        bind who = bt_field(pr, 2.0)
+        if bt_field(pr, 0.0) == "confirm" {
+            t8(x + 24.0, by + 10.0, C_TEXT, "Does " + str_slice(who, 0.0, 30.0) + " show this number?")
+            t8(x + 24.0, by + 38.0, C_STRONG, bt_field(pr, 3.0))
+            bind yb = bt_btn("yes")
+            bind nb = bt_btn("no")
+            wifi_pill(list_get(nb, 0.0), list_get(nb, 1.0), list_get(nb, 2.0), "No", mx, my, false)
+            wifi_pill(list_get(yb, 0.0), list_get(yb, 1.0), list_get(yb, 2.0), "Yes, pair", mx, my, true)
+            t8(x + 16.0, y + BTW_H - 10.0 - 8.0, C_DIM, "y: the numbers match   n: they do not")
+        } else {
+            t8(x + 24.0, by + 10.0, C_TEXT, "Type this on " + str_slice(who, 0.0, 30.0) + ", then press Enter on it:")
+            t8(x + 24.0, by + 38.0, C_STRONG, bt_field(pr, 3.0))
+        }
+    } else {
+        bind pb = bt_btn("pair")
+        bind rb = bt_btn("rescan")
+        bind fb = bt_btn("forget")
+        bind kb = bt_btn("block")
+        bind vb = bt_btn("blocked")
+        bind nb = len(bt_blocked())
+        if bview {
+            if nb > 0.5 { wifi_pill(list_get(pb, 0.0), list_get(pb, 1.0), list_get(pb, 2.0), "Unblock", mx, my, true) }
+            wifi_pill(list_get(rb, 0.0), list_get(rb, 1.0), list_get(rb, 2.0), "Back", mx, my, false)
+        } else if on {
+            wifi_pill(list_get(pb, 0.0), list_get(pb, 1.0), list_get(pb, 2.0), "Pair", mx, my, true)
+            wifi_pill(list_get(rb, 0.0), list_get(rb, 1.0), list_get(rb, 2.0), "Rescan", mx, my, false)
+            wifi_pill(list_get(fb, 0.0), list_get(fb, 1.0), list_get(fb, 2.0), "Forget", mx, my, false)
+            if len(rows) > 0.5 { wifi_pill(list_get(kb, 0.0), list_get(kb, 1.0), list_get(kb, 2.0), "Block", mx, my, false) }
+            wifi_pill(list_get(vb, 0.0), list_get(vb, 1.0), list_get(vb, 2.0), "Blocked (" + num_str(nb) + ")", mx, my, false)
+        } else {
+            wifi_pill(list_get(vb, 0.0), list_get(vb, 1.0), list_get(vb, 2.0), "Blocked (" + num_str(nb) + ")", mx, my, false)
+        }
+        bind hint = sel(bview, "u / Enter: unblock   Esc: back", "b: block  v: blocked  r: rescan  f: forget")
+        t8(x + BTW_W - 16.0 - len(hint) * 8.0, y + BTW_H - 14.0, C_DIM, hint)
+        if bview && msg != "" { t8(x + 16.0, y + BTW_H - 14.0, C_DIM, str_slice(msg, 0.0, 30.0)) }
+    }
+    return 0.0
+}
+
+fn bt_row_at(mx, my) {
+    bind x = st_get("bluetooth_x", 0.0)
+    bind ly = bt_list_y()
+    bind maxr = bt_max_rows()
+    if !inside(mx, my, x + 12.0, ly, BTW_W - 24.0, maxr * BTW_ROW) { return 0.0 - 1.0 }
+    bind rows = bt_view_rows()
+    bind r = floor((my - ly) / BTW_ROW) + bt_first_row()
+    if r < 0.0 || r >= len(rows) { return 0.0 - 1.0 }
+    if my - ly - (r - bt_first_row()) * BTW_ROW >= 32.0 { return 0.0 - 1.0 }
+    return r
+}
+
+# A click inside the window body: the pairing question, then buttons, then the list.
+fn bt_click(mx, my) {
+    bind pr = os_bt_prompt()
+    if pr != "" {
+        if bt_field(pr, 0.0) == "confirm" {
+            if bt_hit(mx, my, "yes") { bt_msg(os_bt_do("confirm", "yes")) }
+            if bt_hit(mx, my, "no") { bt_msg(os_bt_do("confirm", "no")) }
+        }
+        return 0.0
+    }
+    if bt_hit(mx, my, "header") && os_bt_present() {
+        if bt_is_on() {
+            bt_rescan()
+        } else {
+            bt_msg(os_bt_do("on", ""))
+        }
+        return 0.0
+    }
+    if bt_bview() {
+        if bt_hit(mx, my, "pair") && len(bt_blocked()) > 0.5 { return bt_unblock_sel() }
+        if bt_hit(mx, my, "rescan") { return bt_blocked_view(false) }
+        bind bi = bt_row_at(mx, my)
+        if bi >= 0.0 { st_set("btw_sel", bi) }
+        return 0.0
+    }
+    if bt_hit(mx, my, "blocked") { return bt_blocked_view(true) }
+    if !bt_is_on() { return 0.0 }
+    if bt_hit(mx, my, "block") && len(bt_rows()) > 0.5 { return bt_block_sel() }
+    if bt_hit(mx, my, "pair") { return bt_pair_sel() }
+    if bt_hit(mx, my, "rescan") { return bt_rescan() }
+    if bt_hit(mx, my, "forget") { return bt_forget_sel() }
+    bind bi = bt_row_at(mx, my)
+    if bi >= 0.0 {
+        bind now = os_uptime()
+        if bi == st_get("btw_sel", 0.0) && now - st_get("btclick_t", 0.0) < os_dblclick_time() {
+            bt_pair_sel()
+            st_set("btclick_t", 0.0)
+        } else {
+            st_set("btw_sel", bi)
+            st_set("btclick_t", now)
+        }
+    }
+    return 0.0
+}
+
+# Esc: back out of the Blocked view, else close.
+fn bt_escape() {
+    if bt_bview() {
+        bt_blocked_view(false)
+    } else {
+        bt_close()
+    }
+    return 0.0
+}
+
+fn bt_keys() {
+    bind pr = os_bt_prompt()
+    if pr != "" && bt_field(pr, 0.0) == "confirm" {
+        if key_pressed("y") { bt_msg(os_bt_do("confirm", "yes")) }
+        if key_pressed("n") { bt_msg(os_bt_do("confirm", "no")) }
+        return 0.0
+    }
+    bind n = len(bt_view_rows())
+    if key_pressed("down") { st_set("btw_sel", min(st_get("btw_sel", 0.0) + 1.0, max(n - 1.0, 0.0))) }
+    if key_pressed("up") { st_set("btw_sel", max(st_get("btw_sel", 0.0) - 1.0, 0.0)) }
+    if bt_bview() {
+        if key_pressed("u") || key_pressed("enter") { bt_unblock_sel() }
+        return 0.0
+    }
+    if key_pressed("v") { return bt_blocked_view(true) }
+    if !bt_is_on() { return 0.0 }
+    if key_pressed("enter") { bt_pair_sel() }
+    if key_pressed("r") { bt_rescan() }
+    if key_pressed("f") { bt_forget_sel() }
+    if key_pressed("b") { bt_block_sel() }
+    return 0.0
+}
+
+# ── Settings > Bluetooth ─────────────────────────────────────────────────────
+
+fn bts_prompt_h() {
+    if os_bt_prompt() != "" { return 66.0 }
+    return 0.0
+}
+
+fn bts_list_y(cy) {
+    return cy + 104.0 + bts_prompt_h()
+}
+
+fn bts_after_y(cy) {
+    bind n = min(len(bt_paired()), 6.0)
+    return bts_list_y(cy) + 22.0 + max(n, 1.0) * BTS_ROW + 6.0
+}
+
+fn settings_tab_bluetooth(cx, cy, mx, my) {
+    bind status = bt_status()
+    bind on = bt_is_on()
+    t8(cx, cy, C_TEXT, "Bluetooth")
+    t8(cx + 96.0, cy, sel(on, C_GOOD, C_DIM), sel(on, "On", "Off"))
+    if os_bt_present() { tray_button(cx + 600.0, cy - 7.0, 130.0, sel(on, "Turn off", "Turn on"), mx, my) }
+    t8(cx, cy + 22.0, C_DIM, str_slice(sel(os_bt_present(), status, "no Bluetooth controller found"), 0.0, 90.0))
+    t8_wrap(cx, cy + 44.0, C_DIM, "Bluetooth runs only while you are signed in with the screen unlocked: locking the screen or signing out turns the radio off and drops every device. Only Secure Connections devices pair; keyboards must pair with a code you confirm.", 90.0, 3.0)
+    bind pr = os_bt_prompt()
+    if pr != "" {
+        bind py = cy + 98.0
+        px_rrect(cx, py, 730.0, 58.0, 8.0, C_TITLE_IDLE)
+        bind who = str_slice(bt_field(pr, 2.0), 0.0, 28.0)
+        if bt_field(pr, 0.0) == "confirm" {
+            t8(cx + 12.0, py + 12.0, C_TEXT, "Does " + who + " show this number?")
+            t8(cx + 12.0, py + 34.0, C_STRONG, bt_field(pr, 3.0))
+            tray_button(cx + 520.0, py + 17.0, 100.0, "Yes, pair", mx, my)
+            tray_button(cx + 630.0, py + 17.0, 90.0, "No", mx, my)
+        } else {
+            t8(cx + 12.0, py + 12.0, C_TEXT, "Type this on " + who + ", then press Enter on it:")
+            t8(cx + 12.0, py + 34.0, C_STRONG, bt_field(pr, 3.0))
+        }
+    }
+    bind ly = bts_list_y(cy)
+    bind rows = bt_paired()
+    t8(cx, ly, C_TEXT, "Paired devices")
+    if len(rows) < 0.5 { t8(cx + 20.0, ly + 26.0, C_DIM, "none yet -- open Devices to find and pair one") }
+    bind i = 0.0
+    while i < len(rows) && i < 6.0 {
+        bind row = list_get(rows, i)
+        bind ry = ly + 22.0 + i * BTS_ROW
+        px_rrect(cx, ry, 730.0, BTS_ROW - 4.0, 5.0, C_TITLE_IDLE)
+        bind nm = bt_field(row, 1.0)
+        if nm == "" { bind nm = bt_field(row, 0.0) }
+        # line 1: the name and what it is (a pad's personality: "gamepad (Switch Pro layout)")
+        t8(cx + 12.0, ry + 7.0, C_TEXT, str_slice(nm, 0.0, 26.0))
+        t8(cx + 236.0, ry + 7.0, C_DIM, str_slice(bt_field(row, 2.0), 0.0, 37.0))
+        # line 2: the security level, and the link state (or what it may do)
+        bind sec = bt_field(row, 3.0)
+        bind inp = bt_field(row, 4.0)
+        bind state = bt_field(row, 5.0)
+        t8(cx + 12.0, ry + 24.0, sel(str_find(sec, "authenticated") >= 0.0, C_GOOD, C_WARN), str_slice(sec, 0.0, 38.0))
+        if state == "not connected" {
+            t8(cx + 330.0, ry + 24.0, C_DIM, str_slice(sel(inp == "", "no input allowed", "allowed: " + inp), 0.0, 26.0))
+        } else {
+            t8(cx + 330.0, ry + 24.0, C_GOOD, str_slice(state, 0.0, 26.0))
+        }
+        tray_button(cx + 544.0, ry + 9.0, 84.0, "Remove", mx, my)
+        tray_button(cx + 638.0, ry + 9.0, 84.0, "Block", mx, my)
+        bind i = i + 1.0
+    }
+    bind ay = bts_after_y(cy)
+    tray_button(cx, ay, 120.0, "Devices...", mx, my)
+    tray_button(cx + 130.0, ay, 136.0, "Blocked (" + num_str(len(bt_blocked())) + ")", mx, my)
+    tray_button(cx + 276.0, ay, 190.0, sel(st_get("btw_showb", 0.0) > 0.5, "Show blocked: on", "Show blocked: off"), mx, my)
+    t8_wrap(cx, ay + 38.0, C_DIM, "Blocked devices are refused before they can connect or pair, hidden from scans and their keys deleted. Blocking by name (bt block-name <text> in the Terminal) is weaker: a device can change its name. A Bluetooth LE device that keeps changing its address is recognised by its identity key only once it has been paired: block it from the paired list (the key stays with the block), or by name.", 90.0, 4.0)
+    return 0.0
+}
+
+fn settings_click_bluetooth(mx, my, cx, cy) {
+    if os_bt_present() && inside(mx, my, cx + 600.0, cy - 7.0, 130.0, 24.0) {
+        bt_msg(os_bt_do(sel(bt_is_on(), "off", "on"), ""))
+        return 0.0
+    }
+    bind pr = os_bt_prompt()
+    if pr != "" && bt_field(pr, 0.0) == "confirm" {
+        bind py = cy + 98.0
+        if inside(mx, my, cx + 520.0, py + 17.0, 100.0, 24.0) { bt_msg(os_bt_do("confirm", "yes")) }
+        if inside(mx, my, cx + 630.0, py + 17.0, 90.0, 24.0) { bt_msg(os_bt_do("confirm", "no")) }
+    }
+    bind ly = bts_list_y(cy)
+    bind rows = bt_paired()
+    bind i = 0.0
+    while i < len(rows) && i < 6.0 {
+        bind ry = ly + 22.0 + i * BTS_ROW
+        bind addr = bt_field(list_get(rows, i), 0.0)
+        if inside(mx, my, cx + 544.0, ry + 9.0, 84.0, 24.0) { return bt_msg(os_bt_do("remove", addr)) }
+        if inside(mx, my, cx + 638.0, ry + 9.0, 84.0, 24.0) { return bt_msg(os_bt_do("block", addr)) }
+        bind i = i + 1.0
+    }
+    bind ay = bts_after_y(cy)
+    if inside(mx, my, cx, ay, 120.0, 24.0) { return bt_open(get_width(), get_height(), false) }
+    if inside(mx, my, cx + 130.0, ay, 136.0, 24.0) { return bt_open(get_width(), get_height(), true) }
+    if inside(mx, my, cx + 276.0, ay, 190.0, 24.0) {
+        bt_msg(os_bt_do("show-blocked", sel(st_get("btw_showb", 0.0) > 0.5, "off", "on")))
+        return 0.0
+    }
+    return 0.0
+}
+
+# ── the notice banner (a device connected, a pairing refused, input held...) ─
+
+bind BTB_W = 470.0
+bind BTB_H = 74.0
+
+fn bt_banner_tick() {
+    if os_uptime() - st_get("btb_t", 0.0 - 99.0) < 7.0 { return 0.0 }
+    bind n = os_bt_notice()
+    if n != "" {
+        st_set("btb_text", bt_field(n, 0.0))
+        st_set("btb_addr", bt_field(n, 1.0))
+        st_set("btb_t", os_uptime())
+        st_set("bts_t", 0.0 - 9.0)
+        bt_refresh()
+    }
+    return 0.0
+}
+
+fn bt_banner_on() {
+    return os_uptime() - st_get("btb_t", 0.0 - 99.0) < 7.0
+}
+
+fn bt_banner_x(w) {
+    return w - BTB_W - 12.0
+}
+
+# Allow input from the device the notice is about (the held-input notices only).
+fn bt_banner_allow_op() {
+    bind t = st_get("btb_text", "")
+    if str_find(t, "keyboard input") >= 0.0 { return "allow-keys" }
+    if str_find(t, "pointer input") >= 0.0 || str_find(t, "device class") >= 0.0 { return "allow-pointer" }
+    return ""
+}
+
+fn bt_banner(w, mx, my) {
+    bt_banner_tick()
+    if !bt_banner_on() { return 0.0 }
+    bind x = bt_banner_x(w)
+    bind y = TOP_H + 8.0
+    px_rrect(x + 4.0, y + 5.0, BTB_W, BTB_H, 10.0, 0.0, 0.31)
+    px_rrect(x, y, BTB_W, BTB_H, 10.0, C_BORDER)
+    px_rrect(x + 1.0, y + 1.0, BTB_W - 2.0, BTB_H - 2.0, 9.0, C_PANEL)
+    bt_glyph(x + 22.0, y + 24.0, 9.0, accent())
+    t8_wrap(x + 42.0, y + 12.0, C_TEXT, st_get("btb_text", ""), 52.0, 2.0)
+    if st_get("btb_addr", "") != "" {
+        t8(x + 42.0, y + 52.0, C_DIM, st_get("btb_addr", ""))
+        wifi_pill(x + BTB_W - 96.0, y + BTB_H - 32.0, 84.0, "Block", mx, my, false)
+        if bt_banner_allow_op() != "" { wifi_pill(x + BTB_W - 190.0, y + BTB_H - 32.0, 84.0, "Allow", mx, my, true) }
+    }
+    return 0.0
+}
+
+fn bt_banner_hit(mx, my, w) {
+    return bt_banner_on() && inside(mx, my, bt_banner_x(w), TOP_H + 8.0, BTB_W, BTB_H)
+}
+
+fn bt_banner_click(mx, my, w) {
+    bind x = bt_banner_x(w)
+    bind y = TOP_H + 8.0
+    bind addr = st_get("btb_addr", "")
+    if addr != "" && inside(mx, my, x + BTB_W - 96.0, y + BTB_H - 32.0, 84.0, 26.0) {
+        st_set("btb_text", str_replace(os_bt_do("block", addr), "!", ""))
+        st_set("btb_addr", "")
+        st_set("btb_t", os_uptime() - 4.0)
+        bt_refresh()
+        return 0.0
+    }
+    if addr != "" && bt_banner_allow_op() != "" && inside(mx, my, x + BTB_W - 190.0, y + BTB_H - 32.0, 84.0, 26.0) {
+        st_set("btb_text", str_replace(os_bt_do(bt_banner_allow_op(), addr), "!", ""))
+        st_set("btb_addr", "")
+        st_set("btb_t", os_uptime() - 4.0)
+        return 0.0
+    }
+    # anywhere else: dismiss
+    st_set("btb_t", 0.0 - 99.0)
+    return 0.0
+}

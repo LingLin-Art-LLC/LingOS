@@ -1,0 +1,4255 @@
+# ============================================================
+# LingCal for LingOS -- calendar, reminders, tasks and the
+# LingScheduler automation editor, in the LingStationX look:
+# dark panels, orange and blue menus, hatched clip headers,
+# a red "now" line, a green digital readout, a mixer-style
+# inspector.
+#
+# The data lives in Projects/LingCal/ of the signed-in user:
+#   events.lcal              calendars, events, tasks
+#   automations/*.lcron      LingScheduler jobs
+# The kernel does the parsing, recurrence, reminders and the
+# scheduling (crates/ling-kernel/src/lingsched): this file is
+# the UI. Reminders and armed automations keep running with
+# LingCal closed.
+#
+# Keys: N new event, J new automation, T today, Ctrl+K
+# command palette, D / W / M / Y day / week / month / year,
+# Left / Right previous / next, Ctrl+S save (editor), Esc
+# closes a dialog (or LingCal).
+# ============================================================
+
+bind C_BG = 658448.0
+bind C_BAR = 790035.0
+bind C_LINE = 1909291.0
+bind C_LINE2 = 1448482.0
+bind C_HLINE = 1316897.0
+bind C_TEXT = 13226464.0
+bind C_DIM = 9081766.0
+bind C_DIM2 = 7107718.0
+bind C_DIM3 = 10134453.0
+bind C_STRONG = 15790838.0
+bind C_ORANGE = 15234107.0
+bind C_BLUE = 5941759.0
+bind C_RED = 14697786.0
+bind C_GREEN = 6280074.0
+bind C_GREEN_BG = 858642.0
+bind C_GREEN_BD = 2046504.0
+bind C_BTN = 1053723.0
+bind C_BTN_BD = 2764602.0
+bind C_BTN_HOV = 1843760.0
+bind C_SEL_BD = 3824266.0
+bind C_TAB_BG = 1708050.0
+bind C_TODAY_COL = 921880.0
+bind C_TODAY_HEAD = 1185311.0
+bind C_WEEK_BG = 1317672.0
+bind C_YEL_BG = 2761224.0
+bind C_YEL_BD = 13939002.0
+bind C_YEL_TX = 15782762.0
+bind C_BLUE_BTN = 1798097.0
+bind C_BLUE_BTN_BD = 3837680.0
+bind C_SEG_ON = 1712947.0
+bind C_CODE_BG = 461068.0
+bind C_OK_BG = 1191967.0
+bind C_OK_BD = 3115605.0
+bind C_OK_TX = 10478520.0
+bind C_WARN = 15245883.0
+bind C_COMMENT = 4870758.0
+bind C_LINENO = 4080981.0
+bind C_DEEP = 395275.0
+bind C_FIELD = 790292.0
+bind C_OFF_DOT = 4870499.0
+bind C_PREV_DAY = 3817552.0
+bind C_HATCH_Y1 = 9073696.0
+bind C_HATCH_Y2 = 6180628.0
+bind C_HATCH_YT = 16774344.0
+bind C_ERR_BG = 2756626.0
+bind C_POPUP = 1119259.0
+bind C_WHITE = 16777215.0
+bind C_MARK = 11563050.0
+
+# the desktop's window strip sits over the top of an app's surface
+bind TOP_Y = 30.0
+
+bind WD_LETTER = ["M", "T", "W", "T", "F", "S", "S"]
+bind WD_NAME = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+bind WD_SHORT = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+bind WD_WORD = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+bind MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+bind EXAMPLES = ["screenshot-to-sftp.lcron", "daily-reminder.lcron", "backup-projects-ssh.lcron", "record-screen-at.lcron", "open-app-at-login.lcron", "weekly-cleanup.lcron", "hitch-report-to-usb.lcron", "water-break.lcron"]
+bind TIMER_WORDS = ["every", "cron", "once", "daily", "weekdays", "weekends", "weekly", "monthly"]
+
+# ── small helpers ────────────────────────────────────────────────────────────
+fn pick(c, a, b) {
+    if c { return a }
+    return b
+}
+fn clampf(v, lo, hi) {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v
+}
+fn kk() { return st_get("k", 1.0) }
+fn zz(v) { return floor(v * kk() + 0.5) }
+fn two(n) {
+    if n < 10.0 { return "0" + num_str(floor(n)) }
+    return num_str(floor(n))
+}
+fn hm(mins) {
+    bind m = mins - floor(mins / 1440.0) * 1440.0
+    return two(floor(m / 60.0)) + ":" + two(m - floor(m / 60.0) * 60.0)
+}
+fn modf(a, b) { return a - floor(a / b) * b }
+fn has(l, v) {
+    bind i = 0.0
+    while i < len(l) {
+        if list_get(l, i) == v { return true }
+        bind i = i + 1.0
+    }
+    return false
+}
+fn field_of(rec, i) { return list_get(rec, i) }
+fn day_of(lm) { return floor(lm / 1440.0) }
+fn weekday(d) { return modf(d + 3.0, 7.0) }
+fn monday_of(d) { return d - weekday(d) }
+fn date_text(d) { return os_cal_fmt(d * 1440.0, "date") }
+fn first_word(s) {
+    bind t = str_trim(s)
+    bind sp = str_find(t, " ")
+    if sp < 0.0 { return t }
+    return str_slice(t, 0.0, sp)
+}
+fn quote(s) { return "\"" + str_replace(s, "\"", "'") + "\"" }
+fn bs_char() {
+    bind t = st_get("bs_char", "")
+    if str_len(t) < 0.5 {
+        bind t = url_decode("%08")
+        st_set("bs_char", t)
+    }
+    return t
+}
+fn status(msg, col) {
+    st_set("note", msg)
+    st_set("note_col", col)
+    st_set("note_t", time_now())
+}
+
+# ── input, once a frame ──────────────────────────────────────────────────────
+fn u_begin() {
+    bind mx = mouse_x()
+    bind my = mouse_y()
+    bind dn = mouse_down()
+    bind prev = st_get("md", 0.0) > 0.5
+    bind now = time_now()
+    st_set("mp", pick(dn && !prev, 1.0, 0.0))
+    st_set("mr", pick(!dn && prev, 1.0, 0.0))
+    st_set("md", pick(dn, 1.0, 0.0))
+    bind rdn = mouse_down_right()
+    st_set("mrp", pick(rdn && st_get("mrd", 0.0) < 0.5, 1.0, 0.0))
+    st_set("mrd", pick(rdn, 1.0, 0.0))
+    st_set("dbl", 0.0)
+    if dn && !prev {
+        if now - st_get("lc_t", 0.0 - 9.0) < 0.4 && abs(mx - st_get("lc_x", 0.0)) < 6.0 && abs(my - st_get("lc_y", 0.0)) < 6.0 {
+            st_set("dbl", 1.0)
+            st_set("lc_t", 0.0 - 9.0)
+        } else {
+            st_set("lc_t", now)
+            st_set("lc_x", mx)
+            st_set("lc_y", my)
+        }
+    }
+    st_set("mx", mx)
+    st_set("my", my)
+    st_set("wheel", mouse_scroll())
+    st_set("ctrl", pick(key_down("ctrl"), 1.0, 0.0))
+    st_set("shift", pick(key_down("shift"), 1.0, 0.0))
+    bind t = text_poll()
+    if key_down("ctrl") { bind t = "" }
+    st_set("typed", t)
+    st_set("tf_order_cur", "")
+}
+fn mx() { return st_get("mx", 0.0) }
+fn my() { return st_get("my", 0.0) }
+fn pressed() { return st_get("mp", 0.0) > 0.5 }
+fn released() { return st_get("mr", 0.0) > 0.5 }
+fn mdown() { return st_get("md", 0.0) > 0.5 }
+fn dbl() { return st_get("dbl", 0.0) > 0.5 }
+fn ctrl() { return st_get("ctrl", 0.0) > 0.5 }
+fn inside(x, y, w, h) {
+    return mx() >= x && my() >= y && mx() < x + w && my() < y + h
+}
+# hot = under the pointer and not behind a dialog
+fn hot(x, y, w, h) {
+    if st_get("blk", 0.0) > 0.5 { return false }
+    return inside(x, y, w, h)
+}
+fn click(x, y, w, h) { return pressed() && hot(x, y, w, h) }
+fn wheel_in(x, y, w, h) {
+    if hot(x, y, w, h) { return st_get("wheel", 0.0) }
+    return 0.0
+}
+
+# ── text and shapes ──────────────────────────────────────────────────────────
+fn font() { return st_get("font", 0.0) }
+fn tx(x, y, size, c, s) { px_text(font(), x, y, size * kk(), c, s) }
+fn tw(size, s) { return font_width(font(), size * kk(), s) }
+fn tfit(x, y, maxw, size, c, s) {
+    if maxw < 4.0 { return 0.0 }
+    px_text(font(), x, y, size * kk(), c, px_fit(font(), size * kk(), maxw, s))
+}
+fn tc(cx, y, size, c, s) { tx(cx - tw(size, s) * 0.5, y, size, c, s) }
+fn tr(rx, y, size, c, s) { tx(rx - tw(size, s), y, size, c, s) }
+# text vertically centred in a box of height h
+fn tmid(x, y, h, size, c, s) { tx(x, y + (h - size * kk() * 1.25) * 0.5, size, c, s) }
+fn fillr(x, y, w, h, c) { px_rect(x, y, w, h, c) }
+fn frame(x, y, w, h, c) { px_outline(x, y, w, h, c) }
+fn hline(x, y, w, c) { px_hline(x, y, w, c) }
+fn vline(x, y, h, c) { px_vline(x, y, h, c) }
+
+# LingStationX's clip header: the darker shade, crossed by 135-degree hatch lines of the lighter
+fn hatch(x, y, w, h, c1, c2) {
+    if w < 1.0 || h < 1.0 { return 0.0 }
+    px_rect(x, y, w, h, c2)
+    px_hatch(x, y, w, h, c1, 135.0, max(3.0, zz(4.0)), 1.0)
+    px_hatch(x + 1.0, y, w - 1.0, h, c1, 135.0, max(3.0, zz(4.0)), 0.55)
+}
+
+# the calendar colours from the kernel: [name, bg, hatch light, hatch dark]
+fn colors() {
+    bind c = st_get("colors", [])
+    if len(c) < 0.5 {
+        bind c = os_cal_colors()
+        st_set("colors", c)
+    }
+    return c
+}
+fn col_bg(i) { return list_get(list_get(colors(), modf(i, 7.0)), 1.0) }
+fn col_hi(i) { return list_get(list_get(colors(), modf(i, 7.0)), 2.0) }
+fn col_lo(i) { return list_get(list_get(colors(), modf(i, 7.0)), 3.0) }
+fn col_named(n) {
+    bind names = ["red", "orange", "olive", "green", "teal", "navy", "purple"]
+    bind i = 0.0
+    while i < 7.0 {
+        if list_get(names, i) == n { return i }
+        bind i = i + 1.0
+    }
+    return 4.0
+}
+
+# ── small vector icons (after LingStationX's icons.ling) ─────────────────────
+fn tri(x0, y0, x1, y1, x2, y2, c) {
+    px_color(c)
+    draw_poly([x0, y0, x1, y1, x2, y2])
+}
+fn icon(name, cx, cy, size, c) {
+    bind h = size * 0.5
+    if name == "play" {
+        tri(cx - h * 0.55, cy - h, cx - h * 0.55, cy + h, cx + h * 0.95, cy, c)
+        return 0.0
+    }
+    if name == "chev_l" {
+        px_line(cx + h * 0.3, cy - h * 0.7, cx - h * 0.4, cy, c)
+        px_line(cx - h * 0.4, cy, cx + h * 0.3, cy + h * 0.7, c)
+        px_line(cx + h * 0.3 + 1.0, cy - h * 0.7, cx - h * 0.4 + 1.0, cy, c)
+        px_line(cx - h * 0.4 + 1.0, cy, cx + h * 0.3 + 1.0, cy + h * 0.7, c)
+        return 0.0
+    }
+    if name == "chev_r" {
+        px_line(cx - h * 0.3, cy - h * 0.7, cx + h * 0.4, cy, c)
+        px_line(cx + h * 0.4, cy, cx - h * 0.3, cy + h * 0.7, c)
+        px_line(cx - h * 0.3 + 1.0, cy - h * 0.7, cx + h * 0.4 + 1.0, cy, c)
+        px_line(cx + h * 0.4 + 1.0, cy, cx - h * 0.3 + 1.0, cy + h * 0.7, c)
+        return 0.0
+    }
+    if name == "search" {
+        px_ring(cx - h * 0.2, cy - h * 0.2, h * 0.6, c)
+        px_line(cx + h * 0.25, cy + h * 0.25, cx + h * 0.9, cy + h * 0.9, c)
+        px_line(cx + h * 0.25 + 1.0, cy + h * 0.25, cx + h * 0.9 + 1.0, cy + h * 0.9, c)
+        return 0.0
+    }
+    if name == "copy" {
+        frame(cx - h * 0.85, cy - h * 0.4, h * 1.1, h * 1.25, c)
+        frame(cx - h * 0.3, cy - h * 0.9, h * 1.1, h * 1.25, c)
+        return 0.0
+    }
+    if name == "trash" {
+        frame(cx - h * 0.6, cy - h * 0.4, h * 1.2, h * 1.35, c)
+        fillr(cx - h * 0.85, cy - h * 0.6, h * 1.7, 1.5, c)
+        fillr(cx - h * 0.25, cy - h * 0.95, h * 0.5, 1.5, c)
+        return 0.0
+    }
+    if name == "bell" {
+        px_rrect(cx - h * 0.55, cy - h * 0.8, h * 1.1, h * 1.2, h * 0.5, c)
+        fillr(cx - h * 0.85, cy + h * 0.3, h * 1.7, 1.5, c)
+        fillr(cx - h * 0.2, cy + h * 0.55, h * 0.4, h * 0.3, c)
+        return 0.0
+    }
+    if name == "gear" {
+        px_ring(cx, cy, h * 0.55, c)
+        px_ring(cx, cy, h * 0.25, c)
+        fillr(cx - 0.5, cy - h, 1.5, h * 0.4, c)
+        fillr(cx - 0.5, cy + h * 0.6, 1.5, h * 0.4, c)
+        fillr(cx - h, cy - 0.5, h * 0.4, 1.5, c)
+        fillr(cx + h * 0.6, cy - 0.5, h * 0.4, 1.5, c)
+        return 0.0
+    }
+    if name == "sun" {
+        px_ring(cx, cy, h * 0.45, c)
+        fillr(cx - 0.5, cy - h, 1.5, h * 0.35, c)
+        fillr(cx - 0.5, cy + h * 0.65, 1.5, h * 0.35, c)
+        fillr(cx - h, cy - 0.5, h * 0.35, 1.5, c)
+        fillr(cx + h * 0.65, cy - 0.5, h * 0.35, 1.5, c)
+        return 0.0
+    }
+    if name == "file" {
+        frame(cx - h * 0.6, cy - h * 0.85, h * 1.2, h * 1.7, c)
+        fillr(cx - h * 0.3, cy - h * 0.3, h * 0.6, 1.0, c)
+        fillr(cx - h * 0.3, cy + h * 0.1, h * 0.6, 1.0, c)
+        return 0.0
+    }
+    if name == "key" {
+        px_ring(cx - h * 0.4, cy, h * 0.4, c)
+        fillr(cx, cy - 0.5, h, 1.5, c)
+        fillr(cx + h * 0.6, cy, 1.5, h * 0.4, c)
+        return 0.0
+    }
+    return 0.0
+}
+
+# ── widgets ──────────────────────────────────────────────────────────────────
+# styles: "plain", "blue", "green", "yellow", "tab", "tab_on", "seg", "seg_on", "red"
+fn btn(x, y, w, h, label, style) {
+    bind hv = hot(x, y, w, h)
+    bind bg = C_BTN
+    bind bd = C_BTN_BD
+    bind fg = C_TEXT
+    if style == "blue" {
+        bind bg = pick(hv, 2785510.0, C_BLUE_BTN)
+        bind bd = C_BLUE_BTN_BD
+        bind fg = C_WHITE
+    } else if style == "green" {
+        bind bg = pick(hv, 1720354.0, C_OK_BG)
+        bind bd = C_OK_BD
+        bind fg = C_OK_TX
+    } else if style == "yellow" {
+        bind bg = pick(hv, 3352330.0, C_YEL_BG)
+        bind bd = C_YEL_BD
+        bind fg = C_YEL_TX
+    } else if style == "red" {
+        bind bg = pick(hv, 3807770.0, C_ERR_BG)
+        bind bd = C_RED
+        bind fg = 16762818.0
+    } else if style == "tab_on" {
+        bind bg = C_TAB_BG
+        bind bd = C_RED
+        bind fg = C_STRONG
+    } else if style == "tab" {
+        bind bg = pick(hv, C_BTN, C_BG)
+        bind bd = pick(hv, C_BTN_BD, C_BG)
+    } else if style == "seg_on" {
+        bind bg = C_SEG_ON
+        bind bd = C_SEG_ON
+        bind fg = C_STRONG
+    } else if style == "seg" {
+        bind bg = pick(hv, C_BTN, C_BG)
+        bind bd = bg
+        bind fg = C_DIM3
+    } else if style == "views" {
+        bind bd = C_SEL_BD
+    } else {
+        if hv { bind bg = C_BTN_HOV }
+    }
+    fillr(x, y, w, h, bg)
+    if bd != bg { frame(x, y, w, h, bd) }
+    bind lw = tw(13.0, label)
+    if lw > w - zz(8.0) {
+        tfit(x + zz(4.0), y + (h - 13.0 * kk() * 1.25) * 0.5, w - zz(8.0), 13.0, fg, label)
+    } else {
+        tmid(x + (w - lw) * 0.5, y, h, 13.0, fg, label)
+    }
+    return click(x, y, w, h)
+}
+# a button sized to its label
+fn btnw(label) { return tw(13.0, label) + zz(24.0) }
+
+fn icon_btn(x, y, w, h, name, c) {
+    bind hv = hot(x, y, w, h)
+    fillr(x, y, w, h, pick(hv, C_BTN_HOV, C_BTN))
+    frame(x, y, w, h, C_BTN_BD)
+    icon(name, x + w * 0.5, y + h * 0.5, zz(12.0), c)
+    return click(x, y, w, h)
+}
+
+fn checkbox(x, y, on, c) {
+    bind s = zz(13.0)
+    fillr(x, y, s, s, C_DEEP)
+    frame(x, y, s, s, pick(on, c, C_BTN_BD))
+    if on {
+        fillr(x + zz(3.0), y + zz(3.0), s - zz(6.0), s - zz(6.0), c)
+    }
+    return click(x - zz(2.0), y - zz(2.0), s + zz(4.0), s + zz(4.0))
+}
+
+# the INSPECTOR / TRIGGER / ACTIONS tag
+fn tag(x, y, label) {
+    bind w = tw(12.0, label) + zz(10.0) + str_len(label) * zz(3.0)
+    frame(x, y, w, zz(20.0), C_SEL_BD)
+    bind cx = x + zz(6.0)
+    bind i = 0.0
+    while i < str_len(label) {
+        bind ch = str_slice(label, i, 1.0)
+        tx(cx, y + zz(3.0), 12.0, C_BLUE, ch)
+        bind cx = cx + tw(12.0, ch) + zz(3.0)
+        bind i = i + 1.0
+    }
+    return w
+}
+
+# one-line text field: click to type, Enter / Tab leave it; returns the value
+fn tfield(id, x, y, w, h, value, hint) {
+    bind foc = st_get("focus", "") == id
+    st_set("tf_order_cur", st_get("tf_order_cur", "") + id + "|")
+    if click(x, y, w, h) && !foc {
+        st_set("focus", id)
+        bind foc = true
+        st_set("typed", "")
+    } else if foc && pressed() && !hot(x, y, w, h) && st_get("blk", 0.0) < 0.5 {
+        st_set("focus", "")
+        bind foc = false
+    }
+    bind v = value
+    if foc {
+        bind t = st_get("typed", "")
+        bind i = 0.0
+        while i < str_len(t) {
+            bind ch = str_slice(t, i, 1.0)
+            if ch == bs_char() {
+                if str_len(v) > 0.0 { bind v = str_slice(v, 0.0, str_len(v) - 1.0) }
+            } else if ch == "\n" {
+                st_set("focus", "")
+                st_set("tf_enter", id)
+            } else if ch == "\t" {
+                st_set("tf_tab", id)
+            } else if str_len(v) < 200.0 {
+                bind v = v + ch
+            }
+            bind i = i + 1.0
+        }
+        st_set("typed", "")
+        if key_down("ctrl") && key_pressed("v") {
+            bind v = v + str_replace(clipboard_get(), "\n", " ")
+        }
+    }
+    fillr(x, y, w, h, C_FIELD)
+    frame(x, y, w, h, pick(foc, C_BLUE, C_BTN_BD))
+    bind shown = v
+    if str_ends_with(id, "_pw") {
+        bind shown = ""
+        bind k = 0.0
+        while k < str_len(v) {
+            bind shown = shown + "*"
+            bind k = k + 1.0
+        }
+    }
+    if str_len(shown) < 0.5 && !foc {
+        tfit(x + zz(6.0), y + (h - 12.0 * kk() * 1.25) * 0.5, w - zz(12.0), 12.0, C_DIM2, hint)
+    } else {
+        # the end of a long value stays in view while typing
+        bind room = w - zz(14.0)
+        bind vis = shown
+        while tw(13.0, vis) > room && str_len(vis) > 1.0 {
+            bind vis = str_slice(vis, 1.0, str_len(vis) - 1.0)
+        }
+        tmid(x + zz(6.0), y, h, 13.0, C_STRONG, vis)
+        if foc && modf(floor(time_now() * 2.0), 2.0) < 0.5 {
+            fillr(x + zz(6.0) + tw(13.0, vis) + 1.0, y + zz(5.0), 1.0, h - zz(10.0), C_STRONG)
+        }
+    }
+    return v
+}
+
+# Tab moves to the next field drawn last frame
+fn tf_frame_end() {
+    bind t = st_get("tf_tab", "")
+    if t != "" {
+        bind ids = str_split(st_get("tf_order_cur", ""), "|")
+        bind n = len(ids) - 1.0
+        bind i = 0.0
+        bind nxt = ""
+        while i < n {
+            if list_get(ids, i) == t { bind nxt = list_get(ids, modf(i + pick(st_get("shift", 0.0) > 0.5, n - 1.0, 1.0), n)) }
+            bind i = i + 1.0
+        }
+        st_set("focus", nxt)
+        st_set("tf_tab", "")
+    }
+}
+
+# a value stored by id (dialog fields)
+fn fv(id) { return st_get("f_" + id, "") }
+fn fset(id, v) { st_set("f_" + id, v) }
+fn ffield(id, x, y, w, h, hint) {
+    bind v = tfield(id, x, y, w, h, fv(id), hint)
+    fset(id, v)
+    return v
+}
+
+# ── data (cached between frames) ─────────────────────────────────────────────
+fn ver() { return os_cal_version() }
+fn occ_range(from, nd) { return occ_slot("main", from, nd) }
+# each view keeps its own cached range (two views asking for different ranges must not refetch every frame)
+fn occ_slot(slot, from, nd) {
+    bind key = num_str(from) + "/" + num_str(nd) + "/" + num_str(ver()) + "/" + st_get("search_q", "")
+    if st_get("occk_" + slot, "") == key { return st_get("occ_" + slot, []) }
+    bind r = os_cal_range(from, nd, st_get("search_q", ""))
+    st_set("occ_" + slot, r)
+    st_set("occk_" + slot, key)
+    return r
+}
+fn ticks_range(from, nd) {
+    bind key = num_str(from) + "/" + num_str(nd) + "/" + num_str(ver())
+    if st_get("tick_key", "") == key { return st_get("ticks", []) }
+    bind r = os_sched_ticks(from, nd)
+    st_set("ticks", r)
+    st_set("tick_key", key)
+    return r
+}
+fn jobs() {
+    bind key = num_str(ver())
+    bind age = time_now() - st_get("jobs_t", 0.0 - 999.0)
+    # listing the folder waits on the disk: never while a run is writing (a screenshot can take seconds),
+    # at most every 30 s after a run changed something, every 5 min otherwise, at once after our own edits
+    bind ss = sched_status()
+    bind busy = len(ss) > 5.5 && list_get(ss, 5.0)
+    if st_get("jobs_t", 0.0) > 0.0 && (busy || (st_get("jobs_key", "") == key && age < 300.0) || age < 30.0) { return st_get("jobs", []) }
+    bind r = os_sched_jobs()
+    st_set("jobs", r)
+    st_set("jobs_key", key)
+    st_set("jobs_t", time_now())
+    return r
+}
+fn cals() {
+    bind key = num_str(ver())
+    if st_get("cals_key", "") == key { return st_get("cals", []) }
+    bind r = os_cal_cals()
+    st_set("cals", r)
+    st_set("cals_key", key)
+    return r
+}
+fn sched_status() {
+    if time_now() - st_get("ss_t", 0.0 - 99.0) < 3.0 && st_get("ss_v", 0.0 - 1.0) == ver() { return st_get("ss", []) }
+    bind r = os_sched_status()
+    st_set("ss", r)
+    st_set("ss_t", time_now())
+    st_set("ss_v", ver())
+    return r
+}
+fn now_lm() { return st_get("now_lm", 0.0) }
+fn today() { return day_of(now_lm()) }
+
+# ── the frame: menu bar, view rows, status bar ───────────────────────────────
+bind MENU_T = ["File", "Edit", "Create", "View", "Schedule", "Help"]
+
+fn menu_items(m) {
+    if m == 0.0 { return ["New event|N|ev.new", "New automation|J|job.new", "Open example...||ex.open", "Reload from disk||reload", "-", "Quit LingCal|Esc|quit"] }
+    if m == 1.0 { return ["Edit selected event|Enter|ev.edit", "Duplicate|Ctrl+D|ev.dup", "Delete|Del|ev.del", "-", "Command palette|Ctrl+K|palette"] }
+    if m == 2.0 { return ["Event|N|ev.new", "Task||task.new", "All-day event||allday.new", "Automation|J|job.new", "Reminder in 10 minutes||remind10"] }
+    if m == 3.0 { return ["Day|D|v.day", "Week|W|v.week", "Month|M|v.month", "Year|Y|v.year", "Agenda||v.agenda", "-", "Sidebar||t.sidebar", "Inspector||t.inspector", "Bigger text|Ctrl+=|k.up", "Smaller text|Ctrl+-|k.down", "Today|T|today"] }
+    if m == 4.0 { return ["Automations||v.auto", "Run log||v.log", "Commands||v.cmds", "-", "Keyring and SSH keys...||keyring", "Save and arm|Ctrl+S|job.arm", "Run now||job.run", "Dry run||job.dry"] }
+    return ["Keys: N event  J automation  T today||none", "Ctrl+K command palette||none", "D W M Y switch views||none", "About the .lcron language||help.lcron"]
+}
+
+fn menu_bar(w) {
+    bind y = TOP_Y
+    bind h = zz(30.0)
+    fillr(0.0, y, w, h, C_BAR)
+    hline(0.0, y + h - 1.0, w, C_LINE)
+    bind x = zz(14.0)
+    bind i = 0.0
+    while i < len(MENU_T) {
+        bind lab = list_get(MENU_T, i)
+        bind lw = tw(13.0, lab)
+        bind open = st_get("menu", 0.0 - 1.0) == i
+        if open { fillr(x - zz(6.0), y + zz(3.0), lw + zz(12.0), h - zz(6.0), C_BTN_HOV) }
+        tmid(x, y, h, 13.0, pick(i == 2.0, C_BLUE, C_ORANGE), lab)
+        if click(x - zz(6.0), y, lw + zz(12.0), h) {
+            st_set("menu", pick(open, 0.0 - 1.0, i))
+            st_set("menu_x", x - zz(6.0))
+            st_set("menu_skip", 1.0)
+        }
+        if st_get("menu", 0.0 - 1.0) >= 0.0 && !open && hot(x - zz(6.0), y, lw + zz(12.0), h) {
+            st_set("menu", i)
+            st_set("menu_x", x - zz(6.0))
+        }
+        bind x = x + lw + zz(22.0)
+        bind i = i + 1.0
+    }
+    bind who = os_cal_user()
+    bind ss = sched_status()
+    bind run = "Scheduler daemon: " + pick(len(ss) > 0.5 && list_get(ss, 0.0), "running since boot", "off (Settings > Startup)")
+    bind title = "LingCal - " + st_get("title_ctx", "") + " | " + run + " | (" + who + "@LingOS)"
+    tfit(max(x + zz(20.0), w - zz(14.0) - tw(13.0, title)), y + (h - 13.0 * kk() * 1.25) * 0.5, w - x - zz(34.0), 13.0, C_DIM3, title)
+}
+
+# the drop-down of the open menu (drawn last, over everything)
+fn menu_drop() {
+    bind m = st_get("menu", 0.0 - 1.0)
+    if m < 0.0 { return 0.0 }
+    bind items = menu_items(m)
+    bind x = st_get("menu_x", 0.0)
+    bind y = TOP_Y + zz(30.0)
+    bind rh = zz(26.0)
+    bind w = zz(280.0)
+    bind h = zz(8.0)
+    bind i = 0.0
+    while i < len(items) {
+        bind h = h + pick(list_get(items, i) == "-", zz(9.0), rh)
+        bind i = i + 1.0
+    }
+    st_set("blk", 0.0)
+    px_rect(x + zz(4.0), y + zz(4.0), w, h, 0.0, 0.45)
+    fillr(x, y, w, h, C_POPUP)
+    frame(x, y, w, h, C_BTN_BD)
+    hline(x, y, w, pick(m == 2.0, C_BLUE, C_ORANGE))
+    bind cy = y + zz(4.0)
+    bind act = ""
+    bind i = 0.0
+    while i < len(items) {
+        bind it = list_get(items, i)
+        if it == "-" {
+            hline(x + zz(8.0), cy + zz(4.0), w - zz(16.0), C_LINE)
+            bind cy = cy + zz(9.0)
+        } else {
+            bind parts = str_split(it, "|")
+            bind hv = hot(x + 2.0, cy, w - 4.0, rh)
+            if hv { fillr(x + 2.0, cy, w - 4.0, rh, C_SEG_ON) }
+            tmid(x + zz(12.0), cy, rh, 13.0, pick(hv, C_STRONG, C_TEXT), list_get(parts, 0.0))
+            if str_len(list_get(parts, 1.0)) > 0.5 { tmid(x + w - zz(12.0) - tw(11.0, list_get(parts, 1.0)), cy + 1.0, rh, 11.0, C_DIM, list_get(parts, 1.0)) }
+            if click(x + 2.0, cy, w - 4.0, rh) { bind act = list_get(parts, 2.0) }
+            bind cy = cy + rh
+        }
+        bind i = i + 1.0
+    }
+    if act != "" {
+        st_set("menu", 0.0 - 1.0)
+        do_action(act)
+        st_set("eat_click", 1.0)
+        return 0.0
+    }
+    if pressed() && st_get("menu_skip", 0.0) < 0.5 && !inside(x, y, w, h) {
+        st_set("menu", 0.0 - 1.0)
+        st_set("eat_click", 1.0)
+    }
+    st_set("menu_skip", 0.0)
+    return 0.0
+}
+
+fn views_row(w) {
+    bind y = TOP_Y + zz(30.0)
+    bind h = zz(34.0)
+    hline(0.0, y + h - 1.0, w, C_LINE)
+    bind x = zz(10.0)
+    bind bh = zz(24.0)
+    bind by = y + (h - bh) * 0.5
+    tmid(x, y, h, 13.0, C_DIM, "Views")
+    bind x = x + tw(13.0, "Views") + zz(8.0)
+    if btn(x, by, btnw("Sidebar"), bh, "Sidebar", pick(st_get("sidebar", 1.0) > 0.5, "views", "plain")) { st_set("sidebar", 1.0 - st_get("sidebar", 1.0)) }
+    bind x = x + btnw("Sidebar") + zz(8.0)
+    if btn(x, by, btnw("Inspector"), bh, "Inspector", pick(st_get("inspector", 1.0) > 0.5, "views", "plain")) { st_set("inspector", 1.0 - st_get("inspector", 1.0)) }
+    bind x = x + btnw("Inspector") + zz(22.0)
+    tmid(x, y, h, 13.0, C_DIM, "Editor")
+    bind x = x + tw(13.0, "Editor") + zz(8.0)
+    bind tabs = ["Calendar", "Agenda", "Automations", "Run log", "Commands"]
+    bind keys = ["cal", "agenda", "auto", "log", "cmds"]
+    bind i = 0.0
+    while i < 5.0 {
+        bind lab = list_get(tabs, i)
+        bind on = st_get("editor", "cal") == list_get(keys, i)
+        if btn(x, by, btnw(lab), bh, lab, pick(on, "tab_on", "tab")) {
+            st_set("editor", list_get(keys, i))
+            st_set("focus", "")
+            # files may have come in over SFTP: list the automations again
+            st_set("jobs_t", 0.0 - 99.0)
+        }
+        bind x = x + btnw(lab) + zz(8.0)
+        bind i = i + 1.0
+    }
+    # text size
+    bind rx = w - zz(10.0)
+    bind pct = num_str(round(kk() / st_get("k_base", 1.0) * 100.0)) + "%"
+    bind bw = zz(34.0)
+    if btn(rx - bw, by, bw, bh, "A+", "plain") { set_zoom(st_get("zoom", 1.1) + 0.1) }
+    bind rx = rx - bw - zz(6.0)
+    bind pw = tw(13.0, "100%") + zz(24.0)
+    frame(rx - pw, by, pw, bh, C_BTN_BD)
+    tc(rx - pw * 0.5, by + (bh - 13.0 * kk() * 1.25) * 0.5, 13.0, C_TEXT, pct)
+    bind rx = rx - pw - zz(6.0)
+    if btn(rx - bw, by, bw, bh, "A-", "plain") { set_zoom(st_get("zoom", 1.1) - 0.1) }
+}
+
+fn set_zoom(z) {
+    bind v = clampf(round(z * 20.0) / 20.0, 0.7, 1.8)
+    st_set("zoom", v)
+    st_set("k", st_get("k_base", 1.0) * v)
+    write_file(settings_path(), "zoom=" + num_str(v) + "\nsidebar=" + num_str(st_get("sidebar", 1.0)) + "\ninspector=" + num_str(st_get("inspector", 1.0)) + "\nview=" + st_get("cview", "week") + "\n")
+}
+
+fn settings_path() { return fs_join(fs_join(fs_home(), "Programs/LingCal"), "lingcal.conf") }
+fn settings_load() {
+    bind lines = str_split(read_file(settings_path()), "\n")
+    bind i = 0.0
+    while i < len(lines) {
+        bind kv = str_split(list_get(lines, i), "=")
+        if len(kv) == 2.0 {
+            bind k = list_get(kv, 0.0)
+            bind v = list_get(kv, 1.0)
+            if k == "zoom" { st_set("zoom", clampf(to_number(v), 0.7, 1.8)) }
+            if k == "sidebar" { st_set("sidebar", to_number(v)) }
+            if k == "inspector" { st_set("inspector", to_number(v)) }
+            if k == "view" && (v == "day" || v == "week" || v == "month" || v == "year") { st_set("cview", v) }
+        }
+        bind i = i + 1.0
+    }
+}
+
+# the transport row: < Today > range, view switch, the green readout, + buttons, search
+fn transport_row(w) {
+    bind y = TOP_Y + zz(64.0)
+    bind h = zz(46.0)
+    hline(0.0, y + h - 1.0, w, C_LINE)
+    bind bh = zz(28.0)
+    bind by = y + (h - bh) * 0.5
+    bind x = zz(10.0)
+    if icon_btn(x, by, zz(30.0), bh, "chev_l", C_TEXT) { step_period(0.0 - 1.0) }
+    bind x = x + zz(36.0)
+    if btn(x, by, btnw("Today"), bh, "Today", "blue") { go_today() }
+    bind x = x + btnw("Today") + zz(6.0)
+    if icon_btn(x, by, zz(30.0), bh, "chev_r", C_TEXT) { step_period(1.0) }
+    bind x = x + zz(40.0)
+    bind label = period_label()
+    tmid(x, y, h, 16.0, C_STRONG, label)
+    bind x = x + tw(16.0, label) + zz(20.0)
+    # Day | Week | Month | Year
+    bind names = ["Day", "Week", "Month", "Year"]
+    bind keys = ["day", "week", "month", "year"]
+    bind sx = x
+    bind i = 0.0
+    while i < 4.0 {
+        bind lab = list_get(names, i)
+        bind on = st_get("editor", "cal") == "cal" && st_get("cview", "week") == list_get(keys, i)
+        if btn(x, by + 1.0, btnw(lab), bh - 2.0, lab, pick(on, "seg_on", "seg")) {
+            st_set("cview", list_get(keys, i))
+            st_set("editor", "cal")
+            set_zoom(st_get("zoom", 1.1))
+        }
+        bind x = x + btnw(lab)
+        bind i = i + 1.0
+    }
+    frame(sx, by + 1.0, x - sx, bh - 2.0, C_BTN_BD)
+    bind x = x + zz(18.0)
+    # Next  [14:00]  LingOS build review - in 0:38
+    bind nxt = st_get("next_ev", [])
+    if len(nxt) > 0.5 && x + zz(300.0) < w * 0.62 {
+        tmid(x, y, h, 13.0, C_DIM, "Next")
+        bind x = x + tw(13.0, "Next") + zz(10.0)
+        bind clock = hm(list_get(nxt, 0.0))
+        bind cw = tw(17.0, "00:00") + zz(24.0)
+        fillr(x, by, cw, bh, C_GREEN_BG)
+        frame(x, by, cw, bh, C_GREEN_BD)
+        tc(x + cw * 0.5, by + (bh - 17.0 * kk() * 1.25) * 0.5, 17.0, C_GREEN, clock)
+        bind x = x + cw + zz(10.0)
+        bind left = list_get(nxt, 0.0) - now_lm()
+        bind when = pick(left < 60.0, num_str(left) + " min", num_str(floor(left / 60.0)) + ":" + two(modf(left, 60.0)))
+        bind lab2 = list_get(nxt, 1.0) + " - in " + when
+        bind room = w * 0.62 - x
+        tfit(x, y + (h - 13.0 * kk() * 1.25) * 0.5, room, 13.0, C_TEXT, lab2)
+        if click(x - cw - zz(10.0), by, cw + zz(10.0) + min(room, tw(13.0, lab2)), bh) {
+            select_event(list_get(nxt, 2.0), day_of(list_get(nxt, 0.0)))
+            st_set("anchor", day_of(list_get(nxt, 0.0)))
+        }
+    }
+    # right side: armed count, + Event, + Automation, search
+    bind rx = w - zz(10.0)
+    bind sw = clampf(w * 0.18, zz(170.0), zz(300.0))
+    bind q = search_box(rx - sw, by, sw, bh)
+    bind rx = rx - sw - zz(8.0)
+    bind aw = btnw("+ Automation")
+    if btn(rx - aw, by, aw, bh, "+ Automation", "yellow") { new_job() }
+    bind rx = rx - aw - zz(8.0)
+    bind ew = btnw("+ Event")
+    if btn(rx - ew, by, ew, bh, "+ Event", "plain") { new_event(st_get("anchor", today()), 0.0 - 1.0, 60.0, false) }
+    bind rx = rx - ew - zz(14.0)
+    bind ss = sched_status()
+    bind n = pick(len(ss) > 0.5, list_get(ss, 1.0), 0.0)
+    bind lab = num_str(n) + " automation" + pick(n == 1.0, "", "s") + " armed"
+    if rx - tw(13.0, lab) - zz(16.0) > x + zz(10.0) {
+        tr(rx, y + (h - 13.0 * kk() * 1.25) * 0.5, 13.0, C_DIM3, lab)
+        px_disc(rx - tw(13.0, lab) - zz(8.0), y + h * 0.5, zz(4.0), pick(n > 0.5 && list_get(ss, 0.0), C_GREEN, C_OFF_DOT))
+    }
+}
+
+fn search_box(x, y, w, h) {
+    fillr(x, y, w, h, C_FIELD)
+    bind foc = st_get("focus", "") == "search"
+    frame(x, y, w, h, pick(foc, C_BLUE, C_BTN_BD))
+    icon("search", x + zz(12.0), y + h * 0.5, zz(12.0), C_DIM)
+    if click(x, y, w, h) {
+        palette_open()
+        return ""
+    }
+    tfit(x + zz(24.0), y + (h - 12.0 * kk() * 1.25) * 0.5, w - zz(30.0), 12.0, C_DIM2, pick(st_get("search_q", "") == "", "Search or type a command  (e.g. remind me at 6pm)", "search: " + st_get("search_q", "")))
+    return ""
+}
+
+fn status_bar(w, h) {
+    bind sh = zz(24.0)
+    bind y = h - sh
+    fillr(0.0, y, w, sh, C_BG)
+    hline(0.0, y, w, C_LINE)
+    bind x = zz(12.0)
+    bind ss = sched_status()
+    bind wk = monday_of(st_get("anchor", today()))
+    bind n = len(occ_slot("week", wk, 7.0))
+    bind parts = [num_str(n) + " events this week"]
+    if len(ss) > 0.5 {
+        bind parts = list_push(parts, num_str(list_get(ss, 1.0)) + " automations · " + num_str(list_get(ss, 2.0)) + " runs today · " + num_str(list_get(ss, 3.0)) + " failed")
+    }
+    bind parts = list_push(parts, "Reminders: on the desktop + sound, with LingCal closed too")
+    bind i = 0.0
+    while i < len(parts) {
+        tmid(x, y, sh, 11.0, C_DIM, list_get(parts, i))
+        bind x = x + tw(11.0, list_get(parts, i)) + zz(18.0)
+        bind i = i + 1.0
+    }
+    bind note = st_get("note", "")
+    if note != "" && time_now() - st_get("note_t", 0.0) < 12.0 {
+        tfit(x, y + (sh - 11.0 * kk() * 1.25) * 0.5, w - x - zz(36.0) - tw(11.0, "Ctrl+K command palette · N new event · J new automation · T today"), 11.0, st_get("note_col", C_GREEN), note)
+    }
+    tr(w - zz(12.0), y + (sh - 11.0 * kk() * 1.25) * 0.5, 11.0, C_DIM, "Ctrl+K command palette · N new event · J new automation · T today")
+}
+
+# ── navigation ───────────────────────────────────────────────────────────────
+fn period_label() {
+    bind ed = st_get("editor", "cal")
+    bind a = st_get("anchor", today())
+    if ed == "agenda" { return "From " + os_cal_fmt(a * 1440.0, "long") }
+    if ed == "auto" { return "Automations" }
+    if ed == "log" { return "Run log" }
+    if ed == "cmds" { return "Commands" }
+    bind v = st_get("cview", "week")
+    if v == "day" { return os_cal_fmt(a * 1440.0, "long") }
+    if v == "month" { return os_cal_fmt(a * 1440.0, "month") }
+    if v == "year" { return num_str(list_get(os_cal_civil(a), 0.0)) }
+    return os_cal_fmt(monday_of(a) * 1440.0, "week")
+}
+
+fn step_period(dir) {
+    bind a = st_get("anchor", today())
+    bind v = st_get("cview", "week")
+    if st_get("editor", "cal") == "agenda" {
+        st_set("anchor", a + dir * 7.0)
+        return 0.0
+    }
+    if v == "day" { st_set("anchor", a + dir) }
+    if v == "week" { st_set("anchor", a + dir * 7.0) }
+    if v == "month" || v == "year" {
+        bind c = os_cal_civil(a)
+        bind y = list_get(c, 0.0)
+        bind m = list_get(c, 1.0)
+        if v == "year" { bind y = y + dir } else { bind m = m + dir }
+        if m < 1.0 {
+            bind m = 12.0
+            bind y = y - 1.0
+        }
+        if m > 12.0 {
+            bind m = 1.0
+            bind y = y + 1.0
+        }
+        st_set("anchor", os_cal_day(y, m, 1.0))
+    }
+    return 0.0
+}
+
+fn go_today() {
+    st_set("anchor", today())
+    if st_get("editor", "cal") != "agenda" { st_set("editor", "cal") }
+    st_set("scroll_set", 0.0)
+}
+
+# ── selection ────────────────────────────────────────────────────────────────
+fn select_event(id, day) {
+    st_set("sel_kind", "event")
+    st_set("sel_id", id)
+    st_set("sel_day", day)
+    st_set("sel_ev", os_cal_event(id))
+    st_set("sel_ev_v", ver())
+}
+fn select_job(path) {
+    st_set("sel_kind", "job")
+    st_set("sel_job", path)
+}
+fn sel_event_rec() {
+    if st_get("sel_ev_v", 0.0 - 1.0) != ver() {
+        st_set("sel_ev", os_cal_event(st_get("sel_id", 0.0)))
+        st_set("sel_ev_v", ver())
+    }
+    return st_get("sel_ev", [])
+}
+
+# ── the sidebar ──────────────────────────────────────────────────────────────
+fn sidebar(x, y, w, h) {
+    fillr(x, y, w, h, C_BG)
+    vline(x + w - 1.0, y, h, C_LINE)
+    bind px = x + zz(10.0)
+    bind cw = w - zz(20.0)
+    bind cy = y + zz(10.0)
+    bind tabs = ["Calendars", "Files"]
+    bind i = 0.0
+    bind bx = px
+    while i < 2.0 {
+        bind lab = list_get(tabs, i)
+        if btn(bx, cy, btnw(lab), zz(24.0), lab, pick(st_get("side_tab", 0.0) == i, "tab_on", "tab")) { st_set("side_tab", i) }
+        bind bx = bx + btnw(lab) + zz(6.0)
+        bind i = i + 1.0
+    }
+    bind cy = cy + zz(38.0)
+    if st_get("side_tab", 0.0) > 0.5 {
+        side_files(px, cy, cw, y + h - cy - zz(10.0))
+        return 0.0
+    }
+    bind cy = mini_month(px, cy, cw)
+    bind cy = cy + zz(14.0)
+    # calendars
+    tx(px, cy, 13.0, C_DIM, "Calendars")
+    if btn(px + cw - zz(22.0), cy - zz(2.0), zz(22.0), zz(20.0), "+", "plain") { cal_dialog_open("") }
+    bind cy = cy + zz(22.0)
+    bind cl = cals()
+    bind i = 0.0
+    while i < len(cl) && cy < y + h - zz(200.0) {
+        bind c = list_get(cl, i)
+        bind name = list_get(c, 0.0)
+        bind on = !list_get(c, 2.0)
+        if checkbox(px, cy + zz(3.0), on, C_BLUE) { os_cal_cal_set(name, list_get(c, 1.0), on) }
+        hatch(px + zz(20.0), cy + zz(4.0), zz(10.0), zz(10.0), col_hi(list_get(c, 1.0)), col_lo(list_get(c, 1.0)))
+        tfit(px + zz(38.0), cy + zz(1.0), cw - zz(40.0), 13.0, pick(on, C_TEXT, C_DIM2), name)
+        if st_get("mrp", 0.0) > 0.5 && hot(px + zz(20.0), cy, cw - zz(20.0), zz(20.0)) { cal_dialog_open(name) }
+        if dbl() && hot(px + zz(20.0), cy, cw - zz(20.0), zz(20.0)) { cal_dialog_open(name) }
+        bind cy = cy + zz(22.0)
+        bind i = i + 1.0
+    }
+    if len(cl) < 0.5 {
+        tx(px, cy, 12.0, C_DIM2, "none yet: + adds one")
+        bind cy = cy + zz(22.0)
+    }
+    bind cy = cy + zz(12.0)
+    # automations
+    tx(px, cy, 13.0, C_DIM, "Automations")
+    bind cy = cy + zz(22.0)
+    bind jl = jobs()
+    bind i = 0.0
+    while i < len(jl) && cy < y + h - zz(70.0) {
+        bind j = list_get(jl, i)
+        bind path = list_get(j, 0.0)
+        bind seln = st_get("sel_kind", "") == "job" && st_get("sel_job", "") == path
+        bind rh = zz(24.0)
+        if seln {
+            fillr(px, cy, cw, rh, C_YEL_BG)
+            frame(px, cy, cw, rh, C_YEL_BD)
+        }
+        bind armed = list_get(j, 2.0) && list_get(j, 3.0)
+        px_disc(px + zz(10.0), cy + rh * 0.5, zz(4.0), pick(armed, C_GREEN, C_OFF_DOT))
+        bind when = job_when_short(j)
+        bind ww = tw(10.0, when)
+        tfit(px + zz(20.0), cy + (rh - 13.0 * kk() * 1.25) * 0.5, cw - zz(30.0) - ww, 13.0, pick(list_get(j, 9.0) == "", C_TEXT, C_RED), list_get(j, 1.0))
+        tr(px + cw - zz(6.0), cy + (rh - 10.0 * kk() * 1.25) * 0.5, 10.0, C_DIM, when)
+        if click(px, cy, cw, rh) {
+            select_job(path)
+            if dbl() { open_job(path) }
+        }
+        bind cy = cy + rh + zz(2.0)
+        bind i = i + 1.0
+    }
+    if len(jl) < 0.5 {
+        tx(px, cy, 12.0, C_DIM2, "none: J or + Automation")
+    }
+    # the files, at the bottom
+    bind fy = y + h - zz(44.0)
+    hline(px, fy, cw, C_LINE)
+    tx(px, fy + zz(8.0), 11.0, C_DIM, "Projects/LingCal/")
+    tx(px, fy + zz(24.0), 11.0, C_TEXT, "events.lcal")
+    tx(px + tw(11.0, "events.lcal "), fy + zz(24.0), 11.0, C_DIM, "-")
+    tx(px + tw(11.0, "events.lcal - "), fy + zz(24.0), 11.0, C_TEXT, "automations/*.lcron")
+    return 0.0
+}
+
+fn job_when_short(j) {
+    bind cr = list_get(j, 5.0)
+    bind desc = list_get(j, 4.0)
+    if !list_get(j, 2.0) { return "not armed" }
+    if !list_get(j, 3.0) { return "paused" }
+    if str_starts_with(desc, "every ") { return first_word(str_slice(desc, 6.0, str_len(desc) - 6.0)) }
+    if str_starts_with(desc, "daily at ") { return str_slice(desc, 9.0, 5.0) }
+    if str_starts_with(desc, "weekly on ") { return str_slice(desc, 10.0, 3.0) }
+    if list_get(j, 6.0) > 0.0 && day_of(list_get(j, 6.0)) == today() { return hm(list_get(j, 6.0)) }
+    if list_get(j, 6.0) > 0.0 { return list_get(WD_SHORT, weekday(day_of(list_get(j, 6.0)))) + " " + hm(list_get(j, 6.0)) }
+    return pick(cr == "", "manual", cr)
+}
+
+fn mini_month(x, y, w) {
+    bind a = st_get("mini_anchor", st_get("anchor", today()))
+    bind c = os_cal_civil(a)
+    bind yy = list_get(c, 0.0)
+    bind mm = list_get(c, 1.0)
+    bind first = os_cal_day(yy, mm, 1.0)
+    bind dim = list_get(c, 4.0)
+    tx(x, y, 13.0, C_STRONG, list_get(MONTHS, mm - 1.0) + " " + num_str(yy))
+    bind ax = x + w - zz(44.0)
+    if click(ax, y - zz(2.0), zz(20.0), zz(20.0)) { st_set("mini_anchor", first - 1.0) }
+    if click(ax + zz(22.0), y - zz(2.0), zz(20.0), zz(20.0)) { st_set("mini_anchor", first + dim) }
+    tx(ax + zz(5.0), y, 13.0, C_DIM, "<")
+    tx(ax + zz(27.0), y, 13.0, C_DIM, ">")
+    bind y = y + zz(22.0)
+    bind cw = w / 7.0
+    bind ch = zz(19.0)
+    bind i = 0.0
+    while i < 7.0 {
+        tc(x + cw * i + cw * 0.5, y, 11.0, C_DIM2, list_get(WD_LETTER, i))
+        bind i = i + 1.0
+    }
+    bind y = y + ch
+    bind start = monday_of(first)
+    bind mk = st_get("marks", [])
+    if st_get("marks_key", "") != num_str(start) + "/" + num_str(ver()) {
+        bind mk = os_cal_marks(start, 42.0)
+        st_set("marks", mk)
+        st_set("marks_key", num_str(start) + "/" + num_str(ver()))
+    }
+    bind sel = st_get("anchor", today())
+    bind wk0 = monday_of(sel)
+    bind d = 0.0
+    while d < 42.0 {
+        bind day = start + d
+        bind cx = x + cw * modf(d, 7.0)
+        bind cy = y + ch * floor(d / 7.0)
+        bind dc = list_get(os_cal_civil(day), 2.0)
+        bind inmonth = day >= first && day < first + dim
+        bind col = pick(inmonth, C_TEXT, C_PREV_DAY)
+        if st_get("cview", "week") == "week" && day >= wk0 && day < wk0 + 7.0 && inmonth { fillr(cx, cy, cw, ch - zz(2.0), C_WEEK_BG) }
+        if st_get("cview", "week") != "week" && day == sel { fillr(cx, cy, cw, ch - zz(2.0), C_WEEK_BG) }
+        if day == today() {
+            fillr(cx + zz(2.0), cy, cw - zz(4.0), ch - zz(2.0), C_RED)
+            bind col = C_WHITE
+        } else if inmonth && has(mk, day) {
+            fillr(cx + cw * 0.3, cy + ch - zz(4.0), cw * 0.4, zz(2.0), C_MARK)
+        }
+        tc(cx + cw * 0.5, cy + zz(2.0), 11.0, col, num_str(dc))
+        if click(cx, cy, cw, ch) {
+            st_set("anchor", day)
+            if dbl() {
+                st_set("cview", "day")
+                st_set("editor", "cal")
+            }
+        }
+        bind d = d + 1.0
+    }
+    if !(st_get("anchor", today()) >= first - 7.0 && st_get("anchor", today()) < first + dim + 7.0) { st_set("mini_anchor", st_get("anchor", today())) }
+    return y + ch * 6.0
+}
+
+fn side_files(x, y, w, h) {
+    tx(x, y, 13.0, C_DIM, "Projects/LingCal")
+    bind cy = y + zz(24.0)
+    bind rh = zz(24.0)
+    if click(x, cy, w, rh) { open_text_file(os_cal_path()) }
+    icon("file", x + zz(8.0), cy + rh * 0.5, zz(12.0), C_MARK)
+    tmid(x + zz(22.0), cy, rh, 13.0, C_TEXT, "events.lcal")
+    bind cy = cy + rh + zz(8.0)
+    tx(x, cy, 12.0, C_DIM, "automations/")
+    bind cy = cy + zz(22.0)
+    bind jl = jobs()
+    bind i = 0.0
+    while i < len(jl) && cy < y + h - rh {
+        bind j = list_get(jl, i)
+        if hot(x, cy, w, rh) { fillr(x, cy, w, rh, C_BTN) }
+        icon("file", x + zz(8.0), cy + rh * 0.5, zz(12.0), C_YEL_BD)
+        tfit(x + zz(22.0), cy + (rh - 12.0 * kk() * 1.25) * 0.5, w - zz(24.0), 12.0, C_TEXT, fs_basename(list_get(j, 0.0)))
+        if click(x, cy, w, rh) { open_job(list_get(j, 0.0)) }
+        bind cy = cy + rh
+        bind i = i + 1.0
+    }
+    bind cy = cy + zz(10.0)
+    if btn(x, cy, w, zz(26.0), "Open example...", "plain") { st_set("modal", "examples") }
+    bind cy = cy + zz(32.0)
+    if btn(x, cy, w, zz(26.0), "Keyring and SSH keys...", "plain") { keyring_open() }
+    return 0.0
+}
+
+# ── the week / day grid ──────────────────────────────────────────────────────
+# occurrence record: [id, day, start, end, allday, color, title, sub, task, done, recurring, calendar]
+fn grid_metrics(gh) { return clampf(floor(gh / 15.0), zz(30.0), zz(90.0)) }
+
+fn time_grid(x, y, w, h, first, nd) {
+    fillr(x, y, w, h, C_BG)
+    bind head_h = zz(44.0)
+    bind ad_h = zz(26.0)
+    bind gutw = zz(52.0)
+    bind colw = (w - gutw) / nd
+    bind occ = occ_range(first, nd)
+    bind td = today()
+    # day heads
+    bind i = 0.0
+    while i < nd {
+        bind d = first + i
+        bind cx = x + gutw + colw * i
+        if d == td { fillr(cx, y, colw, head_h, C_TODAY_HEAD) }
+        vline(cx, y, h, C_LINE2)
+        bind c = os_cal_civil(d)
+        bind nm = list_get(WD_NAME, weekday(d))
+        if nd < 1.5 { bind nm = nm + "  " + list_get(MONTHS, list_get(c, 1.0) - 1.0) }
+        tc(cx + colw * 0.5, y + zz(5.0), 11.0, C_DIM, nm)
+        bind dn = num_str(list_get(c, 2.0))
+        bind dw = tw(16.0, dn)
+        if d == td {
+            fillr(cx + colw * 0.5 - dw * 0.5 - zz(7.0), y + zz(20.0), dw + zz(14.0), zz(21.0), C_RED)
+            tc(cx + colw * 0.5, y + zz(21.0), 16.0, C_WHITE, dn)
+        } else {
+            tc(cx + colw * 0.5, y + zz(21.0), 16.0, C_STRONG, dn)
+        }
+        if click(cx, y, colw, head_h) {
+            st_set("anchor", d)
+            if dbl() { st_set("cview", "day") }
+        }
+        bind i = i + 1.0
+    }
+    hline(x, y + head_h - 1.0, w, C_LINE)
+    # the all-day strip
+    bind ay = y + head_h
+    tc(x + gutw * 0.5, ay + (ad_h - 10.0 * kk() * 1.25) * 0.5, 10.0, C_DIM2, "all day")
+    bind k = 0.0
+    while k < len(occ) {
+        bind o = list_get(occ, k)
+        if list_get(o, 4.0) {
+            bind d0 = max(first, day_of(list_get(o, 2.0)))
+            bind d1 = min(first + nd - 1.0, day_of(list_get(o, 3.0) - 1.0))
+            bind bx = x + gutw + colw * (d0 - first) + zz(3.0)
+            bind bw = colw * (d1 - d0 + 1.0) - zz(6.0)
+            bind bh = ad_h - zz(8.0)
+            bind sel = st_get("sel_kind", "") == "event" && st_get("sel_id", 0.0 - 1.0) == list_get(o, 0.0)
+            hatch(bx, ay + zz(4.0), bw, bh, col_hi(list_get(o, 5.0)), col_lo(list_get(o, 5.0)))
+            if sel { frame(bx, ay + zz(4.0), bw, bh, C_WHITE) }
+            tfit(bx + zz(6.0), ay + zz(4.0) + (bh - 11.0 * kk() * 1.25) * 0.5, bw - zz(10.0), 11.0, C_WHITE, list_get(o, 6.0))
+            if click(bx, ay + zz(4.0), bw, bh) && st_get("eat_click", 0.0) < 0.5 {
+                select_event(list_get(o, 0.0), list_get(o, 1.0))
+                if dbl() { edit_event(list_get(o, 0.0), list_get(o, 1.0)) }
+                st_set("eat_click", 1.0)
+            }
+        }
+        bind k = k + 1.0
+    }
+    hline(x, ay + ad_h - 1.0, w, C_LINE)
+    # the hours
+    bind gy = ay + ad_h
+    bind gh = h - head_h - ad_h
+    bind hh = grid_metrics(gh)
+    bind maxs = max(0.0, 1440.0 - gh / hh * 60.0)
+    if st_get("scroll_set", 0.0) < 0.5 {
+        st_set("wk_scroll", clampf(420.0, 0.0, maxs))
+        st_set("scroll_set", 1.0)
+    }
+    bind sc = clampf(st_get("wk_scroll", 420.0) - wheel_in(x, gy, w, gh) * 60.0, 0.0, maxs)
+    st_set("wk_scroll", sc)
+    px_clip(x, gy, w, gh)
+    bind i = 0.0
+    while i < nd {
+        if first + i == td { fillr(x + gutw + colw * i + 1.0, gy, colw - 1.0, gh, C_TODAY_COL) }
+        bind i = i + 1.0
+    }
+    bind hr = floor(sc / 60.0)
+    while hr <= 24.0 {
+        bind ly = gy + (hr * 60.0 - sc) * hh / 60.0
+        if ly > gy + gh { bind hr = 99.0 } else {
+            hline(x + gutw, ly, w - gutw, C_HLINE)
+            if hr > 0.0 && hr < 24.0 { tr(x + gutw - zz(6.0), ly - zz(6.0), 10.0, C_DIM2, two(hr) + ":00") }
+        }
+        bind hr = hr + 1.0
+    }
+    bind i = 0.0
+    while i < nd {
+        vline(x + gutw + colw * i, gy, gh, C_LINE2)
+        bind i = i + 1.0
+    }
+    # where the pointer is in the grid (day index, minute)
+    bind pdi = floor((mx() - x - gutw) / colw)
+    bind pmin = sc + (my() - gy) * 60.0 / hh
+    bind psnap = floor(pmin / 15.0 + 0.5) * 15.0
+    bind dragging = st_get("drag_on", 0.0) > 0.5
+    # the events, day by day (an overnight event shows its part on each day)
+    bind hits = []
+    bind i = 0.0
+    while i < nd {
+        bind d = first + i
+        bind d0 = d * 1440.0
+        bind segs = []
+        bind k = 0.0
+        while k < len(occ) {
+            bind o = list_get(occ, k)
+            if !list_get(o, 4.0) {
+                bind s0 = max(list_get(o, 2.0), d0)
+                bind s1 = min(max(list_get(o, 3.0), list_get(o, 2.0) + 20.0), d0 + 1440.0)
+                if s1 > s0 {
+                    bind segs = list_push(segs, [k, s0, max(s1, s0 + 20.0)])
+                }
+            }
+            bind k = k + 1.0
+        }
+        # lanes: side by side where they overlap
+        bind lane_end = []
+        bind lanes = []
+        bind s = 0.0
+        while s < len(segs) {
+            bind sg = list_get(segs, s)
+            bind ln = 0.0
+            bind found = false
+            while ln < len(lane_end) && !found {
+                if list_get(lane_end, ln) <= list_get(sg, 1.0) { bind found = true } else { bind ln = ln + 1.0 }
+            }
+            if found { bind lane_end = list_set(lane_end, ln, list_get(sg, 2.0)) } else { bind lane_end = list_push(lane_end, list_get(sg, 2.0)) }
+            bind lanes = list_push(lanes, ln)
+            bind s = s + 1.0
+        }
+        bind nl = max(1.0, len(lane_end))
+        bind cx0 = x + gutw + colw * i
+        bind s = 0.0
+        while s < len(segs) {
+            bind sg = list_get(segs, s)
+            bind o = list_get(occ, list_get(sg, 0.0))
+            bind lw = (colw - zz(6.0)) / nl
+            bind ex = cx0 + zz(3.0) + lw * list_get(lanes, s)
+            bind ey = gy + (list_get(sg, 1.0) - d0 - sc) * hh / 60.0 + 1.0
+            bind eh = max(zz(18.0), (list_get(sg, 2.0) - list_get(sg, 1.0)) * hh / 60.0 - 3.0)
+            bind moving = dragging && st_get("drag_id", 0.0 - 1.0) == list_get(o, 0.0) && st_get("drag_day", 0.0 - 1.0) == list_get(o, 1.0) && st_get("drag_moved", 0.0) > 0.5
+            draw_event_box(ex, ey, lw - zz(2.0), eh, o, moving)
+            bind hits = list_push(hits, [ex, ey, lw - zz(2.0), eh, list_get(sg, 0.0)])
+            bind s = s + 1.0
+        }
+        bind i = i + 1.0
+    }
+    # automation runs: small yellow ticks at the right of the column
+    bind tl = ticks_range(first, nd)
+    bind k = 0.0
+    while k < len(tl) {
+        bind t = list_get(tl, k)
+        bind lm = list_get(t, 0.0)
+        bind di = day_of(lm) - first
+        if di >= 0.0 && di < nd {
+            bind ty = gy + (lm - day_of(lm) * 1440.0 - sc) * hh / 60.0
+            bind lab = list_get(t, 1.0)
+            bind cw = tw(10.0, lab) + zz(22.0)
+            bind cx = x + gutw + colw * (di + 1.0) - cw - zz(3.0)
+            bind sel = st_get("sel_kind", "") == "job" && st_get("sel_job", "") == list_get(t, 2.0)
+            fillr(cx, ty - zz(8.0), cw, zz(16.0), C_YEL_BG)
+            frame(cx, ty - zz(8.0), cw, zz(16.0), pick(sel, C_WHITE, C_YEL_BD))
+            icon("sun", cx + zz(8.0), ty, zz(9.0), C_YEL_TX)
+            tx(cx + zz(15.0), ty - zz(7.0), 10.0, C_YEL_TX, lab)
+            if click(cx, ty - zz(8.0), cw, zz(16.0)) && st_get("eat_click", 0.0) < 0.5 {
+                select_job(list_get(t, 2.0))
+                st_set("eat_click", 1.0)
+                if dbl() { open_job(list_get(t, 2.0)) }
+            }
+        }
+        bind k = k + 1.0
+    }
+    # the red now line
+    bind tdi = td - first
+    if tdi >= 0.0 && tdi < nd {
+        bind ny = gy + (now_lm() - td * 1440.0 - sc) * hh / 60.0
+        bind cx = x + gutw + colw * tdi
+        fillr(cx, ny - 1.0, colw, zz(2.0), C_RED)
+        px_disc(cx, ny, zz(5.0), C_RED)
+    }
+    # dragging: the ghost and the drop
+    if dragging { grid_drag(x, gy, gutw, colw, hh, sc, first, nd) }
+    px_unclip()
+    # press on an event: start dragging (the bottom edge resizes); on empty grid: start creating
+    if pressed() && hot(x + gutw, gy, w - gutw, gh) && st_get("eat_click", 0.0) < 0.5 && !dragging {
+        bind hit = 0.0 - 1.0
+        bind e = 0.0
+        while e < len(hits) {
+            bind r = list_get(hits, e)
+            if inside(list_get(r, 0.0), list_get(r, 1.0), list_get(r, 2.0), list_get(r, 3.0)) { bind hit = e }
+            bind e = e + 1.0
+        }
+        if hit >= 0.0 {
+            bind r = list_get(hits, hit)
+            bind o = list_get(occ, list_get(r, 4.0))
+            select_event(list_get(o, 0.0), list_get(o, 1.0))
+            if dbl() {
+                edit_event(list_get(o, 0.0), list_get(o, 1.0))
+            } else {
+                bind bottom = my() > list_get(r, 1.0) + list_get(r, 3.0) - zz(6.0)
+                st_set("drag_on", 1.0)
+                st_set("drag_id", list_get(o, 0.0))
+                st_set("drag_day", list_get(o, 1.0))
+                st_set("drag_start", list_get(o, 2.0))
+                st_set("drag_end", list_get(o, 3.0))
+                st_set("drag_rec", pick(list_get(o, 10.0), 1.0, 0.0))
+                st_set("drag_mode", pick(bottom && !list_get(o, 8.0), "resize", "move"))
+                st_set("drag_grab", psnap + (first + pdi) * 1440.0 - list_get(o, 2.0))
+                st_set("drag_moved", 0.0)
+                st_set("drag_mx", mx())
+                st_set("drag_my", my())
+            }
+        } else if pdi >= 0.0 && pdi < nd {
+            if dbl() {
+                new_event(first + pdi, floor(pmin / 30.0) * 30.0, 60.0, false)
+            } else {
+                st_set("drag_on", 1.0)
+                st_set("drag_mode", "create")
+                st_set("drag_id", 0.0 - 1.0)
+                st_set("drag_day", first + pdi)
+                st_set("drag_start", (first + pdi) * 1440.0 + floor(pmin / 15.0) * 15.0)
+                st_set("drag_moved", 0.0)
+                st_set("drag_mx", mx())
+                st_set("drag_my", my())
+                st_set("sel_kind", "")
+            }
+        }
+        st_set("eat_click", 1.0)
+    }
+    return 0.0
+}
+
+fn draw_event_box(x, y, w, h, o, ghost) {
+    bind ci = list_get(o, 5.0)
+    bind sel = st_get("sel_kind", "") == "event" && st_get("sel_id", 0.0 - 1.0) == list_get(o, 0.0)
+    if ghost { px_rect(x, y, w, h, col_bg(ci), 0.45) } else { fillr(x, y, w, h, col_bg(ci)) }
+    frame(x, y, w, h, pick(sel, C_WHITE, col_hi(ci)))
+    bind bar = min(h, zz(17.0))
+    hatch(x + 1.0, y + 1.0, w - 2.0, bar - 1.0, col_hi(ci), col_lo(ci))
+    bind title = list_get(o, 6.0)
+    bind tx0 = x + zz(6.0)
+    if list_get(o, 8.0) {
+        # a task: its checkbox in the bar
+        bind done = list_get(o, 9.0)
+        fillr(tx0, y + zz(4.0), zz(10.0), zz(10.0), C_DEEP)
+        frame(tx0, y + zz(4.0), zz(10.0), zz(10.0), C_WHITE)
+        if done { fillr(tx0 + zz(2.0), y + zz(6.0), zz(6.0), zz(6.0), C_WHITE) }
+        if click(tx0 - zz(2.0), y + zz(2.0), zz(14.0), zz(14.0)) {
+            os_cal_task_toggle(list_get(o, 0.0), list_get(o, 1.0))
+            st_set("eat_click", 1.0)
+        }
+        bind tx0 = tx0 + zz(14.0)
+    }
+    tfit(tx0, y + (bar - 11.5 * kk() * 1.25) * 0.5 + 1.0, x + w - tx0 - zz(4.0), 11.5, C_WHITE, title)
+    if h > bar + zz(14.0) {
+        bind sub = list_get(o, 7.0)
+        if sub == "" { bind sub = hm(list_get(o, 2.0)) + " - " + hm(list_get(o, 3.0)) }
+        tfit(x + zz(6.0), y + bar + zz(3.0), w - zz(10.0), 11.0, 12831448.0, sub)
+        if h > bar + zz(34.0) && list_get(o, 7.0) != "" { tfit(x + zz(6.0), y + bar + zz(18.0), w - zz(10.0), 10.0, C_DIM, hm(list_get(o, 2.0)) + " - " + hm(list_get(o, 3.0))) }
+    }
+}
+
+fn grid_drag(x, gy, gutw, colw, hh, sc, first, nd) {
+    bind moved = abs(mx() - st_get("drag_mx", 0.0)) + abs(my() - st_get("drag_my", 0.0)) > zz(4.0)
+    if moved { st_set("drag_moved", 1.0) }
+    bind di = clampf(floor((mx() - x - gutw) / colw), 0.0, nd - 1.0)
+    bind pmin = sc + (my() - gy) * 60.0 / hh
+    bind mode = st_get("drag_mode", "move")
+    bind s0 = st_get("drag_start", 0.0)
+    bind s1 = st_get("drag_end", 0.0)
+    bind ns = s0
+    bind ne = s1
+    if mode == "move" {
+        bind at = (first + di) * 1440.0 + floor(pmin / 15.0 + 0.5) * 15.0
+        bind ns = at - floor(st_get("drag_grab", 0.0) / 15.0 + 0.5) * 15.0
+        bind ne = ns + (s1 - s0)
+    } else if mode == "resize" {
+        bind ne = max(s0 + 15.0, day_of(s0) * 1440.0 + floor(pmin / 15.0 + 0.5) * 15.0)
+    } else {
+        bind ca = st_get("drag_start", 0.0)
+        bind cb = day_of(ca) * 1440.0 + floor(pmin / 15.0 + 0.5) * 15.0
+        bind ns = min(ca, cb)
+        bind ne = max(ca + 15.0, cb)
+    }
+    if st_get("drag_moved", 0.0) > 0.5 {
+        bind gdi = day_of(ns) - first
+        if gdi >= 0.0 && gdi < nd {
+            bind gx = x + gutw + colw * gdi + zz(3.0)
+            bind gyy = gy + (ns - day_of(ns) * 1440.0 - sc) * hh / 60.0
+            bind ghh = max(zz(16.0), (ne - ns) * hh / 60.0)
+            px_rect(gx, gyy, colw - zz(6.0), ghh, C_BLUE, 0.18)
+            frame(gx, gyy, colw - zz(6.0), ghh, C_BLUE)
+            tx(gx + zz(5.0), gyy + zz(3.0), 11.0, C_STRONG, hm(ns) + " - " + hm(ne))
+        }
+    }
+    if !mdown() {
+        st_set("drag_on", 0.0)
+        if st_get("drag_moved", 0.0) < 0.5 { return 0.0 }
+        if mode == "create" {
+            new_event(day_of(ns), ns - day_of(ns) * 1440.0, ne - ns, false)
+            return 0.0
+        }
+        if ns == s0 && ne == s1 { return 0.0 }
+        bind id = st_get("drag_id", 0.0)
+        if st_get("drag_rec", 0.0) > 0.5 {
+            st_set("pend_move", [id, st_get("drag_day", 0.0), ns, ne - ns])
+            st_set("modal", "scope_move")
+        } else {
+            bind nid = os_cal_move(id, st_get("drag_day", 0.0), ns, ne - ns, false)
+            select_event(nid, day_of(ns))
+            status("Moved to " + os_cal_fmt(ns, "rel"), C_GREEN)
+        }
+    }
+    return 0.0
+}
+
+# ── month ────────────────────────────────────────────────────────────────────
+fn month_view(x, y, w, h) {
+    fillr(x, y, w, h, C_BG)
+    bind a = st_get("anchor", today())
+    bind c = os_cal_civil(a)
+    bind first = os_cal_day(list_get(c, 0.0), list_get(c, 1.0), 1.0)
+    bind dim = list_get(c, 4.0)
+    bind start = monday_of(first)
+    bind head = zz(26.0)
+    bind cw = w / 7.0
+    bind ch = (h - head) / 6.0
+    bind i = 0.0
+    while i < 7.0 {
+        tc(x + cw * i + cw * 0.5, y + zz(6.0), 11.0, C_DIM, list_get(WD_NAME, i))
+        bind i = i + 1.0
+    }
+    hline(x, y + head - 1.0, w, C_LINE)
+    bind occ = occ_range(start, 42.0)
+    bind td = today()
+    bind d = 0.0
+    while d < 42.0 {
+        bind day = start + d
+        bind cx = x + cw * modf(d, 7.0)
+        bind cy = y + head + ch * floor(d / 7.0)
+        bind inm = day >= first && day < first + dim
+        if day == td { fillr(cx, cy, cw, ch, C_TODAY_COL) }
+        if day == a && day != td { fillr(cx, cy, cw, ch, C_WEEK_BG) }
+        frame(cx, cy, cw + 1.0, ch + 1.0, C_LINE2)
+        bind dn = num_str(list_get(os_cal_civil(day), 2.0))
+        if day == td {
+            fillr(cx + zz(4.0), cy + zz(4.0), tw(13.0, dn) + zz(10.0), zz(19.0), C_RED)
+            tx(cx + zz(9.0), cy + zz(5.0), 13.0, C_WHITE, dn)
+        } else {
+            tx(cx + zz(8.0), cy + zz(5.0), 13.0, pick(inm, C_STRONG, C_PREV_DAY), dn)
+        }
+        # the day's events as chips
+        bind ly = cy + zz(27.0)
+        bind lh = zz(18.0)
+        bind room = floor((ch - zz(30.0)) / (lh + zz(2.0)))
+        bind shown = 0.0
+        bind more = 0.0
+        bind k = 0.0
+        while k < len(occ) {
+            bind o = list_get(occ, k)
+            if list_get(o, 2.0) < (day + 1.0) * 1440.0 && max(list_get(o, 3.0), list_get(o, 2.0) + 1.0) > day * 1440.0 {
+                if shown < room {
+                    bind ci = list_get(o, 5.0)
+                    bind sel = st_get("sel_kind", "") == "event" && st_get("sel_id", 0.0 - 1.0) == list_get(o, 0.0)
+                    bind lab = list_get(o, 6.0)
+                    if !list_get(o, 4.0) { bind lab = hm(list_get(o, 2.0)) + " " + lab }
+                    hatch(cx + zz(3.0), ly, cw - zz(6.0), lh, col_hi(ci), col_lo(ci))
+                    if sel { frame(cx + zz(3.0), ly, cw - zz(6.0), lh, C_WHITE) }
+                    tfit(cx + zz(7.0), ly + (lh - 11.0 * kk() * 1.25) * 0.5, cw - zz(12.0), 11.0, C_WHITE, lab)
+                    if click(cx + zz(3.0), ly, cw - zz(6.0), lh) {
+                        select_event(list_get(o, 0.0), list_get(o, 1.0))
+                        if dbl() { edit_event(list_get(o, 0.0), list_get(o, 1.0)) }
+                        st_set("eat_click", 1.0)
+                    }
+                    bind ly = ly + lh + zz(2.0)
+                    bind shown = shown + 1.0
+                } else {
+                    bind more = more + 1.0
+                }
+            }
+            bind k = k + 1.0
+        }
+        if more > 0.5 { tx(cx + zz(8.0), cy + ch - zz(16.0), 10.0, C_DIM, "+" + num_str(more) + " more") }
+        if click(cx, cy, cw, ch) && st_get("eat_click", 0.0) < 0.5 {
+            st_set("anchor", day)
+            if dbl() { new_event(day, 540.0, 60.0, false) }
+        }
+        bind d = d + 1.0
+    }
+    return 0.0
+}
+
+# ── year ─────────────────────────────────────────────────────────────────────
+fn year_view(x, y, w, h) {
+    fillr(x, y, w, h, C_BG)
+    bind a = st_get("anchor", today())
+    bind yr = list_get(os_cal_civil(a), 0.0)
+    bind cols = pick(w > zz(900.0), 4.0, 3.0)
+    bind rows = 12.0 / cols
+    bind mw = (w - zz(20.0)) / cols
+    bind mh = (h - zz(10.0)) / rows
+    bind td = today()
+    bind tdc = os_cal_civil(td)
+    bind m = 0.0
+    while m < 12.0 {
+        bind mx0 = x + zz(10.0) + mw * modf(m, cols)
+        bind my0 = y + zz(8.0) + mh * floor(m / cols)
+        bind first = os_cal_day(yr, m + 1.0, 1.0)
+        bind dim = list_get(os_cal_civil(first), 4.0)
+        bind key = "ym" + num_str(first) + "/" + num_str(ver())
+        bind mk = st_get(key, [])
+        if !st_has(key) {
+            bind mk = os_cal_marks(first, dim)
+            st_set(key, mk)
+        }
+        bind cur = m + 1.0 == list_get(tdc, 1.0) && yr == list_get(tdc, 0.0)
+        tx(mx0 + zz(8.0), my0, 14.0, pick(cur, C_ORANGE, C_STRONG), list_get(MONTHS, m))
+        bind cw = (mw - zz(20.0)) / 7.0
+        bind ch = min(zz(20.0), (mh - zz(46.0)) / 7.0)
+        bind i = 0.0
+        while i < 7.0 {
+            tc(mx0 + zz(8.0) + cw * i + cw * 0.5, my0 + zz(22.0), 10.0, C_DIM2, list_get(WD_LETTER, i))
+            bind i = i + 1.0
+        }
+        bind start = monday_of(first)
+        bind d = 0.0
+        while d < 42.0 {
+            bind day = start + d
+            if day >= first && day < first + dim {
+                bind cx = mx0 + zz(8.0) + cw * modf(d, 7.0)
+                bind cy = my0 + zz(22.0) + ch * (floor(d / 7.0) + 1.0)
+                bind col = C_TEXT
+                if day == td {
+                    fillr(cx + zz(1.0), cy, cw - zz(2.0), ch - zz(1.0), C_RED)
+                    bind col = C_WHITE
+                } else if has(mk, day) {
+                    fillr(cx + cw * 0.25, cy + ch - zz(3.0), cw * 0.5, zz(2.0), C_MARK)
+                }
+                tc(cx + cw * 0.5, cy + zz(2.0), 11.0, col, num_str(day - first + 1.0))
+                if click(cx, cy, cw, ch) {
+                    st_set("anchor", day)
+                    st_set("cview", pick(dbl(), "day", "month"))
+                }
+            }
+            bind d = d + 1.0
+        }
+        bind m = m + 1.0
+    }
+    return 0.0
+}
+
+# ── agenda ───────────────────────────────────────────────────────────────────
+fn agenda_view(x, y, w, h) {
+    fillr(x, y, w, h, C_BG)
+    bind a = st_get("anchor", today())
+    bind occ = occ_range(a, 60.0)
+    bind sc = max(0.0, st_get("ag_scroll", 0.0) - wheel_in(x, y, w, h) * zz(60.0))
+    st_set("ag_scroll", sc)
+    px_clip(x, y, w, h)
+    bind cy = y + zz(12.0) - sc
+    bind last_day = 0.0 - 1.0
+    bind rh = zz(30.0)
+    bind k = 0.0
+    while k < len(occ) {
+        bind o = list_get(occ, k)
+        bind d = list_get(o, 1.0)
+        if d != last_day {
+            bind last_day = d
+            bind cy = cy + zz(10.0)
+            bind lab = os_cal_fmt(d * 1440.0, "long")
+            if d == today() { bind lab = "Today - " + lab }
+            if d == today() + 1.0 { bind lab = "Tomorrow - " + lab }
+            tx(x + zz(20.0), cy, 14.0, pick(d == today(), C_ORANGE, C_STRONG), lab)
+            hline(x + zz(20.0), cy + zz(22.0), w - zz(40.0), C_LINE)
+            bind cy = cy + zz(28.0)
+        }
+        if cy > y - rh && cy < y + h {
+            bind sel = st_get("sel_kind", "") == "event" && st_get("sel_id", 0.0 - 1.0) == list_get(o, 0.0) && st_get("sel_day", 0.0 - 1.0) == d
+            if sel { fillr(x + zz(16.0), cy, w - zz(32.0), rh, C_SEG_ON) } else if hot(x + zz(16.0), cy, w - zz(32.0), rh) { fillr(x + zz(16.0), cy, w - zz(32.0), rh, C_BTN) }
+            bind when = pick(list_get(o, 4.0), "all day", hm(list_get(o, 2.0)) + " - " + hm(list_get(o, 3.0)))
+            if list_get(o, 8.0) { bind when = pick(list_get(o, 4.0), "task", "due " + hm(list_get(o, 2.0))) }
+            tmid(x + zz(28.0), cy, rh, 12.0, C_DIM3, when)
+            bind ci = list_get(o, 5.0)
+            hatch(x + zz(150.0), cy + zz(7.0), zz(16.0), rh - zz(14.0), col_hi(ci), col_lo(ci))
+            bind tx0 = x + zz(176.0)
+            if list_get(o, 8.0) {
+                if checkbox(tx0, cy + (rh - zz(13.0)) * 0.5, list_get(o, 9.0), C_GREEN) {
+                    os_cal_task_toggle(list_get(o, 0.0), d)
+                    st_set("eat_click", 1.0)
+                }
+                bind tx0 = tx0 + zz(22.0)
+            }
+            bind title = list_get(o, 6.0)
+            tmid(tx0, cy, rh, 14.0, pick(list_get(o, 8.0) && list_get(o, 9.0), C_DIM2, C_STRONG), title)
+            bind sx = tx0 + tw(14.0, title) + zz(14.0)
+            tfit(sx, cy + (rh - 12.0 * kk() * 1.25) * 0.5, x + w - sx - zz(150.0), 12.0, C_DIM, list_get(o, 7.0))
+            tr(x + w - zz(28.0), cy + (rh - 12.0 * kk() * 1.25) * 0.5, 12.0, C_DIM2, list_get(o, 11.0))
+            if click(x + zz(16.0), cy, w - zz(32.0), rh) && st_get("eat_click", 0.0) < 0.5 {
+                select_event(list_get(o, 0.0), d)
+                if dbl() { edit_event(list_get(o, 0.0), d) }
+            }
+        }
+        bind cy = cy + rh + zz(2.0)
+        bind k = k + 1.0
+    }
+    if len(occ) < 0.5 {
+        tc(x + w * 0.5, y + zz(60.0), 14.0, C_DIM, "Nothing in the next 60 days. N adds an event.")
+    }
+    px_unclip()
+    return 0.0
+}
+
+# ── the inspector (styled like the LingStationX mixer) ───────────────────────
+fn inspector(x, y, w, h) {
+    fillr(x, y, w, h, C_BG)
+    vline(x, y, h, C_LINE)
+    bind px = x + zz(10.0)
+    bind cw = w - zz(20.0)
+    bind cy = y + zz(10.0)
+    tag(px, cy, "INSPECTOR")
+    bind kind = st_get("sel_kind", "")
+    bind bw = zz(30.0)
+    bind bh = zz(26.0)
+    bind rx = px + cw - bw
+    if kind == "event" {
+        if icon_btn(rx, cy - zz(3.0), bw, bh, "trash", C_TEXT) { delete_selected() }
+        bind rx = rx - bw - zz(6.0)
+        if icon_btn(rx, cy - zz(3.0), bw, bh, "copy", C_TEXT) { duplicate_selected() }
+        bind rx = rx - bw - zz(6.0)
+        if icon_btn(rx, cy - zz(3.0), bw, bh, "bell", C_YEL_TX) { test_reminder() }
+    } else if kind == "job" {
+        if icon_btn(rx, cy - zz(3.0), bw, bh, "trash", C_TEXT) { disarm_selected() }
+        bind rx = rx - bw - zz(6.0)
+        if icon_btn(rx, cy - zz(3.0), bw, bh, "file", C_TEXT) { open_job(st_get("sel_job", "")) }
+        bind rx = rx - bw - zz(6.0)
+        if icon_btn(rx, cy - zz(3.0), bw, bh, "play", C_GREEN) { run_job(st_get("sel_job", ""), "") }
+    }
+    bind cy = cy + zz(34.0)
+    if kind == "event" && len(sel_event_rec()) > 0.5 {
+        inspector_event(px, cy, cw, y + h - cy)
+    } else if kind == "job" {
+        inspector_job(px, cy, cw, y + h - cy)
+    } else {
+        inspector_day(px, cy, cw, y + h - cy)
+    }
+    return 0.0
+}
+
+# a label / value row of the inspector grid; returns the height used
+fn irow(x, y, w, label, value, col) {
+    tx(x, y, 13.0, C_DIM, label)
+    bind vx = x + zz(78.0)
+    bind lines = wrap(value, w - zz(78.0), 13.0)
+    bind i = 0.0
+    while i < len(lines) && i < 4.0 {
+        tx(vx, y + i * zz(18.0), 13.0, col, list_get(lines, i))
+        bind i = i + 1.0
+    }
+    return max(1.0, min(4.0, len(lines))) * zz(18.0) + zz(7.0)
+}
+
+fn wrap(s, maxw, size) {
+    if tw(size, s) <= maxw { return [s] }
+    bind words = str_split(s, " ")
+    bind out = []
+    bind line = ""
+    bind i = 0.0
+    while i < len(words) {
+        bind wd = list_get(words, i)
+        bind cand = pick(line == "", wd, line + " " + wd)
+        if tw(size, cand) > maxw && line != "" {
+            bind out = list_push(out, line)
+            bind line = wd
+        } else {
+            bind line = cand
+        }
+        bind i = i + 1.0
+    }
+    if line != "" { bind out = list_push(out, line) }
+    return out
+}
+
+fn rem_words(spec) {
+    if spec == "" { return "none" }
+    bind parts = str_split(spec, ",")
+    bind out = ""
+    bind snd = false
+    bind i = 0.0
+    while i < len(parts) {
+        bind p = str_split(list_get(parts, i), ":")
+        bind m = to_number(list_get(p, 0.0))
+        if list_get(p, 1.0) == "1" { bind snd = true }
+        bind t = pick(m < 0.5, "at the start", pick(m >= 1440.0 && modf(m, 1440.0) < 0.5, num_str(m / 1440.0) + " d before", pick(m >= 60.0 && modf(m, 60.0) < 0.5, num_str(m / 60.0) + " h before", num_str(m) + " min before")))
+        bind out = pick(out == "", t, out + ", " + t)
+        bind i = i + 1.0
+    }
+    return out + pick(snd, " + sound", "")
+}
+
+fn inspector_event(x, y, w, h) {
+    bind r = sel_event_rec()
+    bind title = list_get(r, 0.0)
+    bind cal = list_get(r, 1.0)
+    bind ci = 4.0
+    bind cl = cals()
+    bind i = 0.0
+    while i < len(cl) {
+        if list_get(list_get(cl, i), 0.0) == cal { bind ci = list_get(list_get(cl, i), 1.0) }
+        bind i = i + 1.0
+    }
+    bind day = st_get("sel_day", list_get(r, 3.0))
+    bind allday = list_get(r, 2.0)
+    bind task = list_get(r, 19.0)
+    bind s0 = list_get(r, 4.0)
+    bind e0 = list_get(r, 6.0)
+    bind dur = (list_get(r, 5.0) - list_get(r, 3.0)) * 1440.0 + e0 - s0
+    bind when = os_cal_fmt(day * 1440.0, "long")
+    if allday {
+        bind span = list_get(r, 5.0) - list_get(r, 3.0)
+        bind when = when + pick(span > 0.5, " - " + os_cal_fmt((day + span) * 1440.0, "long"), "") + "  (all day)"
+    } else if task {
+        bind when = "due " + when + "  " + hm(s0)
+    } else {
+        bind when = when + "  " + hm(s0) + " - " + hm(s0 + dur)
+    }
+    # the card: the event's colours, a hatched title bar
+    bind cy = y
+    bind ch0 = cy
+    hatch(x + zz(8.0), cy + zz(8.0), w - zz(16.0), zz(22.0), col_hi(ci), col_lo(ci))
+    tfit(x + zz(16.0), cy + zz(11.0), w - zz(30.0), 13.0, C_WHITE, "> " + title)
+    bind cy = cy + zz(40.0)
+    bind cy = cy + irow(x + zz(8.0), cy, w - zz(16.0), "When", when, C_TEXT)
+    bind rw = list_get(r, 21.0)
+    bind cy = cy + irow(x + zz(8.0), cy, w - zz(16.0), "Repeat", pick(rw == "", "does not repeat", rw), pick(rw == "", C_DIM, C_YEL_TX))
+    bind cy = cy + irow(x + zz(8.0), cy, w - zz(16.0), "Calendar", pick(cal == "", "(none)", cal), C_TEXT)
+    if list_get(r, 17.0) != "" { bind cy = cy + irow(x + zz(8.0), cy, w - zz(16.0), "Location", list_get(r, 17.0), C_TEXT) }
+    bind cy = cy + irow(x + zz(8.0), cy, w - zz(16.0), "Reminders", rem_words(list_get(r, 16.0)), C_TEXT)
+    if list_get(r, 18.0) != "" { bind cy = cy + irow(x + zz(8.0), cy, w - zz(16.0), "Notes", list_get(r, 18.0), C_TEXT) }
+    if list_get(r, 22.0) > 0.5 { bind cy = cy + irow(x + zz(8.0), cy, w - zz(16.0), "Series", "an edited occurrence of a repeating event", C_DIM) }
+    # buttons
+    bind bx = x + zz(8.0)
+    bind bh = zz(24.0)
+    if btn(bx, cy, btnw("Edit"), bh, "Edit", "blue") { edit_event(st_get("sel_id", 0.0), day) }
+    bind bx = bx + btnw("Edit") + zz(8.0)
+    if task {
+        bind lab = pick(list_get(r, 20.0), "Mark not done", "Mark done")
+        if btn(bx, cy, btnw(lab), bh, lab, "green") { os_cal_task_toggle(st_get("sel_id", 0.0), day) }
+        bind bx = bx + btnw(lab) + zz(8.0)
+    }
+    if rw != "" {
+        if btn(bx, cy, btnw("Skip this one"), bh, "Skip this one", "plain") {
+            os_cal_delete(st_get("sel_id", 0.0), day)
+            st_set("sel_kind", "")
+            status("Skipped that occurrence (the others stay)", C_GREEN)
+        }
+    }
+    bind cy = cy + bh + zz(10.0)
+    frame(x, ch0, w, cy - ch0, col_hi(ci))
+    bind cy = cy + zz(14.0)
+    # the rest of that day
+    tx(x, cy, 13.0, C_DIM, "That day")
+    bind cy = cy + zz(22.0)
+    bind occ = occ_slot("iday", day, 1.0)
+    bind k = 0.0
+    while k < len(occ) && cy < y + h - zz(20.0) {
+        bind o = list_get(occ, k)
+        bind lab = pick(list_get(o, 4.0), "all day", hm(list_get(o, 2.0)))
+        hatch(x, cy + zz(3.0), zz(10.0), zz(10.0), col_hi(list_get(o, 5.0)), col_lo(list_get(o, 5.0)))
+        tx(x + zz(18.0), cy, 12.0, C_DIM3, lab)
+        tfit(x + zz(80.0), cy, w - zz(80.0), 12.0, C_TEXT, list_get(o, 6.0))
+        if click(x, cy - zz(2.0), w, zz(18.0)) { select_event(list_get(o, 0.0), day) }
+        bind cy = cy + zz(20.0)
+        bind k = k + 1.0
+    }
+    return 0.0
+}
+
+fn job_rec_of(path) {
+    bind jl = jobs()
+    bind i = 0.0
+    while i < len(jl) {
+        if list_get(list_get(jl, i), 0.0) == path { return list_get(jl, i) }
+        bind i = i + 1.0
+    }
+    return []
+}
+
+fn job_text_cached(path) {
+    bind key = path + "/" + num_str(ver())
+    if st_get("jt_key", "") == key { return st_get("jt", "") }
+    bind t = read_file(path)
+    st_set("jt", t)
+    st_set("jt_key", key)
+    st_set("jt_blocks", os_sched_blocks(t))
+    st_set("jt_info", os_sched_info(t))
+    st_set("jt_log", os_sched_log(fs_basename(path), 4.0))
+    return t
+}
+
+fn step_badge(x, y, n, colname) {
+    bind ci = col_named(colname)
+    bind s = zz(18.0)
+    fillr(x, y, s, s, col_lo(ci))
+    frame(x, y, s, s, col_hi(ci))
+    tc(x + s * 0.5, y + zz(2.0), 10.0, C_WHITE, n)
+}
+
+fn inspector_job(x, y, w, h) {
+    bind path = st_get("sel_job", "")
+    bind j = job_rec_of(path)
+    if len(j) < 0.5 {
+        tx(x, y, 13.0, C_DIM, "That automation is gone.")
+        return 0.0
+    }
+    job_text_cached(path)
+    bind info = st_get("jt_info", [])
+    bind cy = y
+    bind c0 = cy
+    hatch(x + zz(8.0), cy + zz(8.0), w - zz(16.0), zz(22.0), C_HATCH_Y1, C_HATCH_Y2)
+    tfit(x + zz(16.0), cy + zz(11.0), w - zz(30.0), 13.0, C_HATCH_YT, "> " + list_get(j, 1.0))
+    bind cy = cy + zz(40.0)
+    bind cy = cy + irow(x + zz(8.0), cy, w - zz(16.0), "Trigger", list_get(j, 4.0), C_TEXT)
+    if list_get(j, 5.0) != "" { bind cy = cy + irow(x + zz(8.0), cy, w - zz(16.0), "Cron", list_get(j, 5.0), C_YEL_TX) }
+    bind cy = cy + irow(x + zz(8.0), cy, w - zz(16.0), "File", fs_basename(path), C_BLUE)
+    bind runs = os_cal_user() + pick(list_get(j, 10.0), " - when signed in (keyring)", " - at boot, even with LingCal closed")
+    bind cy = cy + irow(x + zz(8.0), cy, w - zz(16.0), "Runs as", runs, C_TEXT)
+    if list_get(j, 9.0) != "" { bind cy = cy + irow(x + zz(8.0), cy, w - zz(16.0), "Problem", list_get(j, 9.0), C_RED) }
+    bind bx = x + zz(8.0)
+    bind bh = zz(24.0)
+    bind armed = list_get(j, 2.0) && list_get(j, 3.0)
+    bind lab = pick(armed, "Enabled", "Disabled")
+    if btn(bx, cy, btnw(lab), bh, lab, pick(armed, "green", "plain")) {
+        bind err = os_sched_arm(path, !armed)
+        st_set("jobs_t", 0.0 - 99.0)
+        if err != "" { status(err, C_RED) } else { status(pick(armed, "Disarmed: it will not run", "Armed: it runs on its timer"), C_GREEN) }
+    }
+    bind bx = bx + btnw(lab) + zz(8.0)
+    if btn(bx, cy, btnw("Edit"), bh, "Edit", "plain") { open_job(path) }
+    if len(info) > 3.5 { tr(x + w - zz(8.0), cy + zz(5.0), 11.0, C_DIM, "Catch up: " + first_word(list_get(info, 3.0))) }
+    bind cy = cy + bh + zz(10.0)
+    frame(x, c0, w, cy - c0, C_YEL_BD)
+    bind cy = cy + zz(12.0)
+    tx(x, cy, 13.0, C_DIM, "Steps")
+    bind cy = cy + zz(22.0)
+    bind bl = st_get("jt_blocks", [])
+    bind k = 0.0
+    while k < len(bl) && cy < y + h - zz(170.0) {
+        bind b = list_get(bl, k)
+        step_badge(x, cy, pick(list_get(b, 0.0) == "step", num_str(k + 1.0), "!"), list_get(b, 6.0))
+        bind nm = pick(list_get(b, 0.0) == "step", list_get(b, 1.0) + " = " + list_get(b, 2.0), list_get(b, 0.0) + " " + list_get(b, 2.0))
+        tfit(x + zz(26.0), cy + zz(1.0), w - zz(26.0), 13.0, C_TEXT, nm)
+        bind arg = list_get(b, 3.0)
+        if list_get(b, 4.0) != "" { bind arg = arg + "   when " + list_get(b, 4.0) }
+        tfit(x + zz(26.0), cy + zz(19.0), w - zz(26.0), 10.5, C_DIM, arg)
+        hline(x, cy + zz(36.0), w, C_LINE2)
+        bind cy = cy + zz(42.0)
+        bind k = k + 1.0
+    }
+    bind cy = cy + zz(6.0)
+    tx(x, cy, 13.0, C_DIM, "Next runs")
+    bind cy = cy + zz(20.0)
+    bind nx = ""
+    bind k = 8.0
+    while k < len(info) && k < 14.0 {
+        bind nx = pick(nx == "", list_get(info, k), nx + " · " + list_get(info, k))
+        bind k = k + 1.0
+    }
+    if !armed { bind nx = "(not armed: Enable to schedule it)" }
+    if nx == "" { bind nx = "(no timer: Run now, at boot or at sign-in)" }
+    bind lines = wrap(nx, w, 11.0)
+    bind k = 0.0
+    while k < len(lines) && k < 3.0 {
+        tx(x, cy, 11.0, C_TEXT, list_get(lines, k))
+        bind cy = cy + zz(17.0)
+        bind k = k + 1.0
+    }
+    # the latest runs, like a console under the mixer
+    bind lg = st_get("jt_log", [])
+    bind lh = zz(80.0)
+    bind ly = y + h - lh - zz(6.0)
+    if ly > cy + zz(6.0) {
+        fillr(x, ly, w, lh, C_CODE_BG)
+        frame(x, ly, w, lh, C_LINE)
+        bind k = 0.0
+        while k < len(lg) && k < 4.0 {
+            bind e = list_get(lg, k)
+            bind st = list_get(e, 3.0)
+            bind col = pick(st == "ok", C_GREEN, pick(st == "failed", C_RED, C_WARN))
+            tfit(x + zz(8.0), ly + zz(6.0) + k * zz(17.0), w - zz(16.0), 10.5, col, hm(list_get(e, 0.0)) + " " + st + "  " + list_get(e, 5.0))
+            bind k = k + 1.0
+        }
+        if len(lg) < 0.5 { tx(x + zz(8.0), ly + zz(6.0), 10.5, C_DIM, "no runs yet") }
+    }
+    return 0.0
+}
+
+fn inspector_day(x, y, w, h) {
+    bind cy = y
+    tx(x, cy, 15.0, C_STRONG, "Today")
+    tx(x + tw(15.0, "Today") + zz(10.0), cy + zz(2.0), 12.0, C_DIM, os_cal_fmt(now_lm(), "long"))
+    bind cy = cy + zz(28.0)
+    bind occ = occ_slot("today", today(), 1.0)
+    bind k = 0.0
+    while k < len(occ) && cy < y + h - zz(120.0) {
+        bind o = list_get(occ, k)
+        bind lab = pick(list_get(o, 4.0), "all day", hm(list_get(o, 2.0)))
+        hatch(x, cy + zz(3.0), zz(10.0), zz(10.0), col_hi(list_get(o, 5.0)), col_lo(list_get(o, 5.0)))
+        tx(x + zz(18.0), cy, 12.0, pick(list_get(o, 3.0) < now_lm(), C_DIM2, C_DIM3), lab)
+        tfit(x + zz(80.0), cy, w - zz(80.0), 12.0, C_TEXT, list_get(o, 6.0))
+        if click(x, cy - zz(2.0), w, zz(18.0)) { select_event(list_get(o, 0.0), today()) }
+        bind cy = cy + zz(20.0)
+        bind k = k + 1.0
+    }
+    if len(occ) < 0.5 {
+        tx(x, cy, 12.0, C_DIM, "Nothing today.")
+        bind cy = cy + zz(20.0)
+    }
+    bind cy = cy + zz(16.0)
+    tx(x, cy, 13.0, C_DIM, "Click an event or an automation tick")
+    tx(x, cy + zz(18.0), 13.0, C_DIM, "to see it here. Drag to move, drag")
+    tx(x, cy + zz(36.0), 13.0, C_DIM, "the bottom edge to resize.")
+    bind cy = cy + zz(70.0)
+    if btn(x, cy, w, zz(28.0), "Keyring and SSH keys...", "plain") { keyring_open() }
+    return 0.0
+}
+
+# ── the automation editor ────────────────────────────────────────────────────
+fn ed_text() {
+    bind lines = st_get("ed_lines", [])
+    bind out = ""
+    bind i = 0.0
+    while i < len(lines) {
+        if i > 0.0 { bind out = out + "\n" }
+        bind out = out + list_get(lines, i)
+        bind i = i + 1.0
+    }
+    return out
+}
+fn ed_load_text(t) {
+    bind lines = str_split(str_replace(t, "\r", ""), "\n")
+    if len(lines) < 0.5 { bind lines = [""] }
+    st_set("ed_lines", lines)
+    st_set("ed_row", 0.0)
+    st_set("ed_col", 0.0)
+    st_set("ed_top", 0.0)
+    st_set("ed_dirty", 0.0)
+    ed_changed()
+    st_set("ed_dirty", 0.0)
+}
+fn ed_changed() {
+    st_set("ed_ver", st_get("ed_ver", 0.0) + 1.0)
+    st_set("ed_dirty", 1.0)
+}
+fn ed_is_lcal() { return str_ends_with(st_get("ed_path", ""), ".lcal") }
+fn ed_check() {
+    if st_get("ed_checked", 0.0 - 1.0) == st_get("ed_ver", 0.0) { return st_get("ed_errs", []) }
+    bind t = ed_text()
+    bind errs = []
+    if !ed_is_lcal() {
+        bind errs = os_sched_check(t)
+        st_set("ed_info", os_sched_info(t))
+        st_set("ed_blocks", os_sched_blocks(t))
+        trigger_from_text()
+    }
+    st_set("ed_errs", errs)
+    st_set("ed_checked", st_get("ed_ver", 0.0))
+    return errs
+}
+fn err_on_line(errs, ln) {
+    bind i = 0.0
+    while i < len(errs) {
+        if list_get(list_get(errs, i), 0.0) == ln { return true }
+        bind i = i + 1.0
+    }
+    return false
+}
+
+# whole-line colours after the mockup: job orange, timer yellow, step blue, handlers green, comments grey
+fn line_color(l, cont) {
+    bind t = str_trim(l)
+    if str_starts_with(t, "#") { return C_COMMENT }
+    bind wd = first_word(t)
+    if ed_is_lcal() {
+        if wd == "event" || wd == "task" || wd == "calendar" { return C_ORANGE }
+        if wd == "repeat" || wd == "remind" || wd == "skip" { return C_YEL_TX }
+        return C_TEXT
+    }
+    if cont { return C_BLUE }
+    if wd == "job" { return C_ORANGE }
+    if has(TIMER_WORDS, wd) { return C_YEL_TX }
+    if wd == "step" { return C_BLUE }
+    if wd == "on_fail" || wd == "on_ok" { return C_OK_TX }
+    return C_TEXT
+}
+# where a comment starts in a line (-1: none), skipping quoted text
+fn comment_at(l) {
+    bind q = ""
+    bind i = 0.0
+    bind n = str_len(l)
+    while i < n {
+        bind ch = str_slice(l, i, 1.0)
+        if q != "" {
+            if ch == q { bind q = "" }
+        } else if ch == "\"" {
+            bind q = ch
+        } else if ch == "#" {
+            return i
+        }
+        bind i = i + 1.0
+    }
+    return 0.0 - 1.0
+}
+fn paren_delta(l) {
+    bind d = 0.0
+    bind q = false
+    bind i = 0.0
+    bind n = str_len(l)
+    while i < n {
+        bind ch = str_slice(l, i, 1.0)
+        if ch == "\"" { bind q = !q }
+        if !q && ch == "#" { bind i = n }
+        if !q && ch == "(" { bind d = d + 1.0 }
+        if !q && ch == ")" { bind d = d - 1.0 }
+        bind i = i + 1.0
+    }
+    return d
+}
+
+fn ed_keys(rows_vis) {
+    bind lines = st_get("ed_lines", [""])
+    bind row = clampf(st_get("ed_row", 0.0), 0.0, len(lines) - 1.0)
+    bind cur = list_get(lines, row)
+    bind col = clampf(st_get("ed_col", 0.0), 0.0, str_len(cur))
+    bind t = st_get("typed", "")
+    bind i = 0.0
+    while i < str_len(t) {
+        bind ch = str_slice(t, i, 1.0)
+        bind cur = list_get(lines, row)
+        if ch == bs_char() {
+            if col > 0.0 {
+                bind lines = list_set(lines, row, str_slice(cur, 0.0, col - 1.0) + str_slice(cur, col, str_len(cur) - col))
+                bind col = col - 1.0
+            } else if row > 0.0 {
+                bind prev = list_get(lines, row - 1.0)
+                bind lines = list_set(lines, row - 1.0, prev + cur)
+                bind lines = list_del(lines, row)
+                bind row = row - 1.0
+                bind col = str_len(prev)
+            }
+        } else if ch == "\n" {
+            # keep the indentation
+            bind ind = ""
+            bind k = 0.0
+            while k < str_len(cur) && str_slice(cur, k, 1.0) == " " {
+                bind ind = ind + " "
+                bind k = k + 1.0
+            }
+            if first_word(cur) == "job" { bind ind = "    " }
+            bind lines = list_set(lines, row, str_slice(cur, 0.0, col))
+            bind lines = list_ins(lines, row + 1.0, ind + str_slice(cur, col, str_len(cur) - col))
+            bind row = row + 1.0
+            bind col = str_len(ind)
+        } else if ch == "\t" {
+            bind lines = list_set(lines, row, str_slice(cur, 0.0, col) + "    " + str_slice(cur, col, str_len(cur) - col))
+            bind col = col + 4.0
+        } else {
+            bind lines = list_set(lines, row, str_slice(cur, 0.0, col) + ch + str_slice(cur, col, str_len(cur) - col))
+            bind col = col + 1.0
+        }
+        bind i = i + 1.0
+    }
+    if str_len(t) > 0.0 { ed_changed() }
+    st_set("typed", "")
+    if key_pressed("delete") {
+        bind cur = list_get(lines, row)
+        if col < str_len(cur) {
+            bind lines = list_set(lines, row, str_slice(cur, 0.0, col) + str_slice(cur, col + 1.0, str_len(cur) - col - 1.0))
+            ed_changed()
+        } else if row + 1.0 < len(lines) {
+            bind lines = list_set(lines, row, cur + list_get(lines, row + 1.0))
+            bind lines = list_del(lines, row + 1.0)
+            ed_changed()
+        }
+    }
+    if key_down("ctrl") && key_pressed("v") {
+        bind clip = str_split(str_replace(clipboard_get(), "\r", ""), "\n")
+        bind cur = list_get(lines, row)
+        bind tail = str_slice(cur, col, str_len(cur) - col)
+        bind lines = list_set(lines, row, str_slice(cur, 0.0, col) + list_get(clip, 0.0))
+        bind k = 1.0
+        while k < len(clip) {
+            bind lines = list_ins(lines, row + k, list_get(clip, k))
+            bind k = k + 1.0
+        }
+        bind row = row + len(clip) - 1.0
+        bind col = str_len(list_get(lines, row))
+        bind lines = list_set(lines, row, list_get(lines, row) + tail)
+        ed_changed()
+    }
+    if key_down("ctrl") && key_pressed("c") { clipboard_set(ed_text()) }
+    if key_pressed("left") {
+        if col > 0.0 { bind col = col - 1.0 } else if row > 0.0 {
+            bind row = row - 1.0
+            bind col = str_len(list_get(lines, row))
+        }
+    }
+    if key_pressed("right") {
+        if col < str_len(list_get(lines, row)) { bind col = col + 1.0 } else if row + 1.0 < len(lines) {
+            bind row = row + 1.0
+            bind col = 0.0
+        }
+    }
+    if key_pressed("up") && row > 0.0 { bind row = row - 1.0 }
+    if key_pressed("down") && row + 1.0 < len(lines) { bind row = row + 1.0 }
+    if key_pressed("pageup") { bind row = max(0.0, row - rows_vis) }
+    if key_pressed("pagedown") { bind row = min(len(lines) - 1.0, row + rows_vis) }
+    if key_pressed("home") { bind col = 0.0 }
+    if key_pressed("end") { bind col = str_len(list_get(lines, row)) }
+    bind col = clampf(col, 0.0, str_len(list_get(lines, row)))
+    st_set("ed_lines", lines)
+    st_set("ed_row", row)
+    st_set("ed_col", col)
+    bind top = st_get("ed_top", 0.0)
+    if row < top { bind top = row }
+    if row >= top + rows_vis { bind top = row - rows_vis + 1.0 }
+    st_set("ed_top", top)
+}
+
+fn list_del(l, i) {
+    bind out = []
+    bind k = 0.0
+    while k < len(l) {
+        if k != i { bind out = list_push(out, list_get(l, k)) }
+        bind k = k + 1.0
+    }
+    return out
+}
+fn list_ins(l, i, v) {
+    bind out = []
+    bind k = 0.0
+    while k < len(l) {
+        if k == i { bind out = list_push(out, v) }
+        bind out = list_push(out, list_get(l, k))
+        bind k = k + 1.0
+    }
+    if i >= len(l) { bind out = list_push(out, v) }
+    return out
+}
+
+fn code_view(x, y, w, h) {
+    fillr(x, y, w, h, C_CODE_BG)
+    bind errs = ed_check()
+    bind lh = zz(22.0)
+    bind gutw = zz(44.0)
+    bind lines = st_get("ed_lines", [""])
+    bind rows_vis = floor((h - zz(8.0)) / lh)
+    bind foc = st_get("focus", "") == "editor"
+    if click(x, y, w, h) {
+        st_set("focus", "editor")
+        bind foc = true
+        bind r = clampf(st_get("ed_top", 0.0) + floor((my() - y - zz(8.0)) / lh), 0.0, len(lines) - 1.0)
+        bind l = list_get(lines, r)
+        bind c = 0.0
+        while c < str_len(l) && tw(13.0, str_slice(l, 0.0, c + 1.0)) < mx() - x - gutw - zz(2.0) {
+            bind c = c + 1.0
+        }
+        st_set("ed_row", r)
+        st_set("ed_col", c)
+        st_set("typed", "")
+    }
+    bind sc = wheel_in(x, y, w, h)
+    if sc != 0.0 { st_set("ed_top", clampf(st_get("ed_top", 0.0) - sc * 3.0, 0.0, max(0.0, len(lines) - 3.0))) }
+    if foc { ed_keys(rows_vis) }
+    bind lines = st_get("ed_lines", [""])
+    bind top = st_get("ed_top", 0.0)
+    px_clip(x, y, w, h)
+    # paren depth before the first visible line (continuation lines stay blue)
+    bind depth = 0.0
+    bind k = 0.0
+    while k < top && k < len(lines) {
+        bind depth = max(0.0, depth + paren_delta(list_get(lines, k)))
+        bind k = k + 1.0
+    }
+    bind r = 0.0
+    while r < rows_vis && top + r < len(lines) {
+        bind ln = top + r
+        bind l = list_get(lines, ln)
+        bind ly = y + zz(8.0) + r * lh
+        bind badln = err_on_line(errs, ln + 1.0)
+        if badln { fillr(x + gutw, ly, w - gutw, lh, C_ERR_BG) }
+        if foc && ln == st_get("ed_row", 0.0) && !badln { fillr(x + gutw, ly, w - gutw, lh, 723733.0) }
+        tr(x + gutw - zz(10.0), ly + zz(3.0), 13.0, pick(badln, C_RED, C_LINENO), num_str(ln + 1.0))
+        bind col = line_color(l, depth > 0.0)
+        bind cm = comment_at(l)
+        if cm >= 0.0 && str_len(str_trim(str_slice(l, 0.0, cm))) > 0.0 {
+            bind code = str_slice(l, 0.0, cm)
+            tx(x + gutw, ly + zz(3.0), 13.0, col, code)
+            tx(x + gutw + tw(13.0, code), ly + zz(3.0), 13.0, C_COMMENT, str_slice(l, cm, str_len(l) - cm))
+        } else {
+            tx(x + gutw, ly + zz(3.0), 13.0, col, l)
+        }
+        bind depth = max(0.0, depth + paren_delta(l))
+        if foc && ln == st_get("ed_row", 0.0) && modf(floor(time_now() * 2.0), 2.0) < 0.5 {
+            fillr(x + gutw + tw(13.0, str_slice(l, 0.0, st_get("ed_col", 0.0))), ly + zz(3.0), max(1.0, zz(1.5)), lh - zz(6.0), C_STRONG)
+        }
+        bind r = r + 1.0
+    }
+    px_unclip()
+    return 0.0
+}
+
+fn blocks_view(x, y, w, h) {
+    fillr(x, y, w, h, C_CODE_BG)
+    ed_check()
+    bind info = st_get("ed_info", [])
+    bind bl = st_get("ed_blocks", [])
+    bind cy = y + zz(12.0)
+    bind cx = x + zz(16.0)
+    bind cw = min(w - zz(32.0), zz(620.0))
+    if len(info) < 0.5 {
+        tx(cx, cy, 13.0, C_RED, "Fix the script's problems to see its blocks.")
+        return 0.0
+    }
+    # the timer
+    hatch(cx, cy, cw, zz(22.0), C_HATCH_Y1, C_HATCH_Y2)
+    tx(cx + zz(8.0), cy + zz(3.0), 13.0, C_HATCH_YT, "WHEN  " + list_get(info, 1.0))
+    bind cy = cy + zz(24.0)
+    bind sub = pick(list_get(info, 2.0) == "", "", "cron " + list_get(info, 2.0) + "   ") + "if missed: " + list_get(info, 3.0) + pick(list_get(info, 4.0), "   at boot", "") + pick(list_get(info, 5.0), "   at sign-in", "")
+    fillr(cx, cy, cw, zz(22.0), C_YEL_BG)
+    tfit(cx + zz(8.0), cy + zz(4.0), cw - zz(16.0), 11.0, C_YEL_TX, sub)
+    bind cy = cy + zz(32.0)
+    bind k = 0.0
+    while k < len(bl) && cy < y + h - zz(50.0) {
+        bind b = list_get(bl, k)
+        bind ci = col_named(list_get(b, 6.0))
+        bind kind = list_get(b, 0.0)
+        # if / else: a conditional step sits indented under the step it tests
+        bind ind = pick(list_get(b, 4.0) != "", zz(28.0), 0.0)
+        if kind != "step" {
+            bind ind = 0.0
+            tx(cx, cy, 11.0, pick(kind == "on_fail", C_RED, C_OK_TX), pick(kind == "on_fail", "IF THE JOB FAILS", "IF IT WORKED"))
+            bind cy = cy + zz(16.0)
+        } else if list_get(b, 4.0) != "" {
+            tx(cx + ind, cy, 11.0, C_YEL_TX, "IF " + list_get(b, 4.0))
+            bind cy = cy + zz(16.0)
+        }
+        bind bx = cx + ind
+        bind bw = cw - ind
+        fillr(bx, cy, bw, zz(48.0), col_bg(ci))
+        frame(bx, cy, bw, zz(48.0), col_hi(ci))
+        hatch(bx + 1.0, cy + 1.0, bw - 2.0, zz(20.0), col_hi(ci), col_lo(ci))
+        bind head = pick(kind == "step", num_str(k + 1.0) + ".  " + list_get(b, 1.0) + " = " + list_get(b, 2.0), list_get(b, 2.0))
+        tfit(bx + zz(8.0), cy + zz(3.0), bw - zz(16.0), 12.0, C_WHITE, head)
+        tfit(bx + zz(8.0), cy + zz(26.0), bw - zz(16.0), 11.5, 12831448.0, list_get(b, 3.0))
+        if click(bx, cy, bw, zz(48.0)) {
+            st_set("ed_mode", "script")
+            st_set("ed_row", list_get(b, 5.0) - 1.0)
+            st_set("ed_col", 0.0)
+            st_set("ed_top", max(0.0, list_get(b, 5.0) - 4.0))
+            st_set("focus", "editor")
+        }
+        bind cy = cy + zz(56.0)
+        bind k = k + 1.0
+    }
+    tx(cx, cy + zz(4.0), 11.0, C_DIM, "Click a block to edit its line. Add steps from ACTIONS on the right.")
+    return 0.0
+}
+
+fn automations_view(x, y, w, h) {
+    fillr(x, y, w, h, C_BG)
+    # toolbar
+    bind th = zz(40.0)
+    hline(x, y + th - 1.0, w, C_LINE)
+    bind bh = zz(26.0)
+    bind by = y + (th - bh) * 0.5
+    bind bx = x + zz(10.0)
+    if btn(bx, by, btnw("New"), bh, "New", "yellow") { new_job() }
+    bind bx = bx + btnw("New") + zz(8.0)
+    if btn(bx, by, btnw("Keyring..."), bh, "Keyring...", "plain") { keyring_open() }
+    bind bx = bx + btnw("Keyring...") + zz(8.0)
+    if btn(bx, by, btnw("Reference"), bh, "Reference", "plain") { st_set("modal", "help") }
+    bind rx = x + w - zz(10.0)
+    bind lab = "Save and arm"
+    if ed_is_lcal() { bind lab = "Save" }
+    if btn(rx - btnw(lab), by, btnw(lab), bh, lab, "blue") || (key_down("ctrl") && key_pressed("s")) { save_and_arm() }
+    bind rx = rx - btnw(lab) - zz(8.0)
+    if !ed_is_lcal() {
+        if btn(rx - btnw("> Run now"), by, btnw("> Run now"), bh, "> Run now", "green") { run_job(st_get("ed_path", ""), pick(st_get("ed_dirty", 0.0) > 0.5, ed_text(), "")) }
+        bind rx = rx - btnw("> Run now") - zz(8.0)
+        if btn(rx - btnw("Dry run"), by, btnw("Dry run"), bh, "Dry run", "plain") {
+            st_set("dry", os_sched_dry(ed_text()))
+            st_set("modal", "dry")
+        }
+        bind rx = rx - btnw("Dry run") - zz(8.0)
+    }
+    if btn(rx - btnw("Open example..."), by, btnw("Open example..."), bh, "Open example...", "plain") { st_set("modal", "examples") }
+    bind y = y + th
+    bind h = h - th
+    # left: my automations + examples
+    bind lw = zz(250.0)
+    auto_list(x, y, lw, h)
+    # right: trigger + actions
+    bind rw = pick(ed_is_lcal(), 0.0, zz(340.0))
+    if rw > 0.0 { trigger_panel(x + w - rw, y, rw, h) }
+    # middle: the file
+    bind mx0 = x + lw
+    bind mw = w - lw - rw
+    bind hh = zz(32.0)
+    hline(mx0, y + hh - 1.0, mw, C_LINE)
+    bind path = st_get("ed_path", "")
+    if path == "" {
+        tc(mx0 + mw * 0.5, y + zz(80.0), 14.0, C_DIM, "Pick an automation on the left, New, or Open example...")
+        return 0.0
+    }
+    bind name = fs_basename(path) + pick(st_get("ed_dirty", 0.0) > 0.5, " *", "")
+    bind nw = tw(13.0, name) + zz(20.0)
+    hatch(mx0 + zz(10.0), y + zz(5.0), nw, zz(22.0), C_HATCH_Y1, C_HATCH_Y2)
+    tx(mx0 + zz(20.0), y + zz(8.0), 13.0, C_HATCH_YT, name)
+    tfit(mx0 + zz(20.0) + nw, y + zz(8.0), mw - nw - zz(170.0), 13.0, C_DIM, fs_parent(path) + "/")
+    if !ed_is_lcal() {
+        bind sx = mx0 + mw - zz(10.0) - zz(150.0)
+        bind on_b = st_get("ed_mode", "script") == "blocks"
+        if btn(sx, y + zz(4.0), zz(75.0), zz(24.0), "Script", pick(on_b, "seg", "seg_on")) { st_set("ed_mode", "script") }
+        if btn(sx + zz(75.0), y + zz(4.0), zz(75.0), zz(24.0), "Blocks", pick(on_b, "seg_on", "seg")) { st_set("ed_mode", "blocks") }
+        frame(sx, y + zz(4.0), zz(150.0), zz(24.0), C_BTN_BD)
+    }
+    bind hist_h = pick(ed_is_lcal(), zz(70.0), zz(196.0))
+    bind errs = ed_check()
+    bind eh = pick(len(errs) > 0.5, min(zz(22.0) * min(4.0, len(errs)) + zz(10.0), zz(100.0)), 0.0)
+    bind cy = y + hh
+    bind ch = h - hh - hist_h - eh
+    if st_get("ed_mode", "script") == "blocks" && !ed_is_lcal() { blocks_view(mx0, cy, mw, ch) } else { code_view(mx0, cy, mw, ch) }
+    if eh > 0.0 {
+        bind ey = cy + ch
+        fillr(mx0, ey, mw, eh, C_ERR_BG)
+        hline(mx0, ey, mw, C_RED)
+        bind k = 0.0
+        while k < len(errs) && k < 4.0 {
+            bind e = list_get(errs, k)
+            bind lab = "line " + num_str(list_get(e, 0.0)) + ": " + list_get(e, 1.0)
+            tfit(mx0 + zz(12.0), ey + zz(6.0) + k * zz(22.0), mw - zz(24.0), 12.0, pick(list_get(e, 2.0), 16758465.0, 16762818.0), lab)
+            if click(mx0, ey + zz(4.0) + k * zz(22.0), mw, zz(22.0)) {
+                st_set("ed_mode", "script")
+                st_set("ed_row", list_get(e, 0.0) - 1.0)
+                st_set("ed_top", max(0.0, list_get(e, 0.0) - 4.0))
+                st_set("focus", "editor")
+            }
+            bind k = k + 1.0
+        }
+    }
+    run_history(mx0, cy + ch + eh, mw, hist_h)
+    return 0.0
+}
+
+fn auto_list(x, y, w, h) {
+    vline(x + w - 1.0, y, h, C_LINE)
+    bind px = x + zz(10.0)
+    bind cw = w - zz(20.0)
+    bind cy = y + zz(10.0)
+    tx(px, cy, 13.0, C_DIM, "My automations")
+    bind cy = cy + zz(24.0)
+    bind jl = jobs()
+    bind i = 0.0
+    while i < len(jl) && cy < y + h * 0.55 {
+        bind j = list_get(jl, i)
+        bind path = list_get(j, 0.0)
+        bind on = st_get("ed_path", "") == path
+        bind rh = zz(42.0)
+        if on {
+            fillr(px, cy, cw, rh, C_YEL_BG)
+            frame(px, cy, cw, rh, C_YEL_BD)
+        } else {
+            frame(px, cy, cw, rh, C_LINE2)
+        }
+        bind armed = list_get(j, 2.0) && list_get(j, 3.0)
+        px_disc(px + zz(10.0), cy + zz(12.0), zz(4.0), pick(armed, C_GREEN, C_OFF_DOT))
+        tfit(px + zz(20.0), cy + zz(4.0), cw - zz(26.0), 13.0, pick(list_get(j, 9.0) == "", C_STRONG, C_RED), list_get(j, 1.0))
+        bind when = list_get(j, 4.0)
+        if armed && list_get(j, 6.0) > 0.0 { bind when = when + " · next " + os_cal_fmt(list_get(j, 6.0), "rel") }
+        if !armed { bind when = when + " · " + pick(list_get(j, 2.0), "paused", "not armed") }
+        if list_get(j, 9.0) != "" { bind when = list_get(j, 9.0) }
+        tfit(px + zz(20.0), cy + zz(23.0), cw - zz(26.0), 10.0, C_DIM, when)
+        if click(px, cy, cw, rh) { open_job(path) }
+        bind cy = cy + rh + zz(6.0)
+        bind i = i + 1.0
+    }
+    if len(jl) < 0.5 {
+        tx(px, cy, 12.0, C_DIM2, "None yet.")
+        bind cy = cy + zz(24.0)
+    }
+    bind cy = cy + zz(10.0)
+    if click(px, cy - zz(2.0), cw, zz(22.0)) { open_text_file(os_cal_path()) }
+    icon("file", px + zz(6.0), cy + zz(8.0), zz(12.0), C_MARK)
+    tx(px + zz(18.0), cy, 12.0, pick(st_get("ed_path", "") == os_cal_path(), C_YEL_TX, C_TEXT), "events.lcal (calendar file)")
+    bind cy = cy + zz(30.0)
+    tx(px, cy, 13.0, C_DIM, "Examples (open a copy)")
+    bind cy = cy + zz(22.0)
+    bind i = 0.0
+    while i < len(EXAMPLES) && cy < y + h - zz(20.0) {
+        bind ex = list_get(EXAMPLES, i)
+        bind rh = zz(22.0)
+        if hot(px, cy, cw, rh) { fillr(px, cy, cw, rh, C_BTN) }
+        icon("file", px + zz(8.0), cy + rh * 0.5, zz(12.0), 10721834.0)
+        tmid(px + zz(22.0), cy, rh, 12.0, C_TEXT, ex)
+        if click(px, cy, cw, rh) { open_example(ex) }
+        bind cy = cy + rh
+        bind i = i + 1.0
+    }
+    return 0.0
+}
+
+fn run_history(x, y, w, h) {
+    hline(x, y, w, C_LINE)
+    bind path = st_get("ed_path", "")
+    bind key = path + "/" + num_str(ver())
+    if st_get("rh_key", "") != key {
+        st_set("rh", os_sched_log(fs_basename(path), 7.0))
+        st_set("rh_key", key)
+    }
+    bind rows = st_get("rh", [])
+    bind hh = zz(28.0)
+    hline(x, y + hh - 1.0, w, C_LINE)
+    tmid(x + zz(10.0), y, hh, 13.0, C_STRONG, "Run history")
+    bind ss = sched_status()
+    bind tot = 0.0
+    bind ms = 0.0
+    bind fails = 0.0
+    bind k = 0.0
+    while k < len(rows) {
+        bind ms = ms + list_get(list_get(rows, k), 4.0)
+        if list_get(list_get(rows, k), 3.0) == "failed" { bind fails = fails + 1.0 }
+        bind tot = tot + 1.0
+        bind k = k + 1.0
+    }
+    bind summ = pick(len(ss) > 0.5, num_str(list_get(ss, 2.0)) + " runs today · " + num_str(list_get(ss, 3.0)) + " failed", "")
+    if tot > 0.5 { bind summ = summ + " · avg " + num_str(round(ms / tot / 100.0) / 10.0) + " s" }
+    if len(ss) > 5.5 && list_get(ss, 5.0) { bind summ = summ + " · running now..." }
+    tmid(x + zz(24.0) + tw(13.0, "Run history"), y, hh, 13.0, C_DIM, summ)
+    if ed_is_lcal() { return 0.0 }
+    bind c1 = x + zz(10.0)
+    bind c2 = c1 + zz(122.0)
+    bind c3 = c2 + zz(82.0)
+    bind c4 = x + w - zz(80.0)
+    bind cy = y + hh + zz(6.0)
+    tx(c1, cy, 12.0, C_DIM2, "Started")
+    tx(c2, cy, 12.0, C_DIM2, "Result")
+    tx(c3, cy, 12.0, C_DIM2, "What happened")
+    tx(c4, cy, 12.0, C_DIM2, "Took")
+    bind cy = cy + zz(20.0)
+    bind k = 0.0
+    while k < len(rows) && cy < y + h - zz(16.0) {
+        bind r = list_get(rows, k)
+        bind st = list_get(r, 3.0)
+        bind col = pick(st == "ok", C_GREEN, pick(st == "failed", C_RED, C_WARN))
+        tx(c1, cy, 12.0, C_TEXT, os_cal_fmt(list_get(r, 0.0), "rel"))
+        tx(c2, cy, 12.0, col, st)
+        tfit(c3, cy, c4 - c3 - zz(10.0), 12.0, C_TEXT, list_get(r, 5.0))
+        tx(c4, cy, 12.0, C_DIM, num_str(round(list_get(r, 4.0) / 100.0) / 10.0) + " s")
+        bind cy = cy + zz(19.0)
+        bind k = k + 1.0
+    }
+    if len(rows) < 0.5 { tx(c1, cy, 12.0, C_DIM, "No runs yet. Run now, or Save and arm to put it on its timer.") }
+    return 0.0
+}
+
+# ── the trigger builder ──────────────────────────────────────────────────────
+fn trigger_line_index() {
+    bind lines = st_get("ed_lines", [])
+    bind i = 0.0
+    while i < len(lines) {
+        if has(TIMER_WORDS, first_word(list_get(lines, i))) { return i }
+        bind i = i + 1.0
+    }
+    return 0.0 - 1.0
+}
+fn stmt_index(word) {
+    bind lines = st_get("ed_lines", [])
+    bind i = 0.0
+    while i < len(lines) {
+        if first_word(list_get(lines, i)) == word { return i }
+        bind i = i + 1.0
+    }
+    return 0.0 - 1.0
+}
+# put a statement line in: replace line `at`, or insert after the job line
+fn set_stmt_at(at, text) {
+    bind lines = st_get("ed_lines", [])
+    if at >= 0.0 {
+        bind lines = list_set(lines, at, text)
+    } else {
+        bind j = stmt_index("job")
+        bind lines = list_ins(lines, j + 1.0, text)
+    }
+    st_set("ed_lines", lines)
+    ed_changed()
+}
+fn drop_line(at) {
+    if at < 0.0 { return 0.0 }
+    st_set("ed_lines", list_del(st_get("ed_lines", []), at))
+    ed_changed()
+    return 0.0
+}
+
+# read the timer line into the builder's fields
+fn trigger_from_text() {
+    bind ti = trigger_line_index()
+    st_set("trg_mode", "none")
+    if ti < 0.0 {
+        if stmt_index("at_boot") >= 0.0 { st_set("trg_mode", "boot") }
+        if stmt_index("at_login") >= 0.0 { st_set("trg_mode", "login") }
+        return 0.0
+    }
+    bind l = str_trim(list_get(st_get("ed_lines", []), ti))
+    bind cm = comment_at(l)
+    if cm >= 0.0 { bind l = str_trim(str_slice(l, 0.0, cm)) }
+    bind w = str_split(l, " ")
+    bind words = []
+    bind i = 0.0
+    while i < len(w) {
+        if list_get(w, i) != "" { bind words = list_push(words, list_get(w, i)) }
+        bind i = i + 1.0
+    }
+    bind kw = list_get(words, 0.0)
+    if kw == "cron" {
+        st_set("trg_mode", "cron")
+        fset("trg_cron", str_replace(str_trim(str_slice(l, 4.0, str_len(l) - 4.0)), "\"", ""))
+        return 0.0
+    }
+    if kw == "once" {
+        st_set("trg_mode", "once")
+        if len(words) > 3.5 {
+            fset("trg_date", list_get(words, 2.0))
+            fset("trg_time", list_get(words, 3.0))
+        }
+        return 0.0
+    }
+    st_set("trg_mode", "repeat")
+    bind days = 127.0
+    bind from = "00:00"
+    bind upto = "23:59"
+    bind nstr = "1"
+    bind unit = "h"
+    if kw == "daily" || kw == "weekdays" || kw == "weekends" || kw == "weekly" {
+        bind nstr = "1"
+        bind unit = "d"
+        if kw == "weekdays" { bind days = 31.0 }
+        if kw == "weekends" { bind days = 96.0 }
+    } else if len(words) > 1.5 {
+        bind iv = list_get(words, 1.0)
+        bind unit = str_slice(iv, str_len(iv) - 1.0, 1.0)
+        bind nstr = str_slice(iv, 0.0, str_len(iv) - 1.0)
+    }
+    bind i = 1.0
+    while i < len(words) {
+        bind wd = list_get(words, i)
+        if wd == "between" && i + 3.0 < len(words) + 0.5 {
+            bind from = list_get(words, i + 1.0)
+            bind upto = list_get(words, i + 3.0)
+        }
+        if wd == "at" && i + 1.0 < len(words) {
+            bind from = list_get(words, i + 1.0)
+            bind upto = from
+        }
+        if wd == "on" && i + 1.0 < len(words) { bind days = days_mask(list_get(words, i + 1.0)) }
+        bind i = i + 1.0
+    }
+    fset("trg_n", nstr)
+    st_set("trg_unit", unit)
+    fset("trg_from", from)
+    fset("trg_to", upto)
+    st_set("trg_days", days)
+    return 0.0
+}
+fn days_mask(s) {
+    bind l = str_lower(s)
+    if l == "weekdays" || l == "mon-fri" { return 31.0 }
+    if l == "weekends" || l == "sat,sun" { return 96.0 }
+    if l == "daily" { return 127.0 }
+    bind m = 0.0
+    bind i = 0.0
+    while i < 7.0 {
+        if str_find(l, list_get(WD_WORD, i)) >= 0.0 { bind m = m + pow2(i) }
+        bind i = i + 1.0
+    }
+    return pick(m > 0.5, m, 127.0)
+}
+fn pow2(i) {
+    bind v = 1.0
+    bind k = 0.0
+    while k < i {
+        bind v = v * 2.0
+        bind k = k + 1.0
+    }
+    return v
+}
+fn bit_on(mask, i) { return modf(floor(mask / pow2(i)), 2.0) > 0.5 }
+fn days_text(mask) {
+    if mask == 127.0 { return "" }
+    if mask == 31.0 { return "weekdays" }
+    if mask == 96.0 { return "weekends" }
+    bind out = ""
+    bind i = 0.0
+    while i < 7.0 {
+        if bit_on(mask, i) { bind out = pick(out == "", list_get(WD_WORD, i), out + "," + list_get(WD_WORD, i)) }
+        bind i = i + 1.0
+    }
+    return out
+}
+# write the builder's fields back as the timer line
+fn trigger_write() {
+    bind mode = st_get("trg_mode", "repeat")
+    bind ti = trigger_line_index()
+    if mode == "repeat" {
+        bind n = max(1.0, floor(to_number(fv("trg_n"))))
+        bind unit = st_get("trg_unit", "h")
+        bind days = days_text(st_get("trg_days", 127.0))
+        bind line = ""
+        if unit == "d" {
+            bind line = "    daily at " + fv("trg_from")
+            if days != "" { bind line = "    daily at " + fv("trg_from") + " on " + days }
+        } else {
+            bind line = "    every " + num_str(n) + unit
+            if !(fv("trg_from") == "00:00" && (fv("trg_to") == "23:59" || fv("trg_to") == "24:00")) { bind line = line + " between " + fv("trg_from") + " and " + fv("trg_to") }
+            if days != "" { bind line = line + " on " + days }
+        }
+        set_stmt_at(ti, line)
+    } else if mode == "once" {
+        set_stmt_at(ti, "    once at " + fv("trg_date") + " " + fv("trg_time"))
+    } else if mode == "cron" {
+        set_stmt_at(ti, "    cron \"" + fv("trg_cron") + "\"")
+    } else {
+        drop_line(ti)
+    }
+    st_set("ed_checked", 0.0 - 1.0)
+}
+
+fn chip(x, y, label, on) {
+    bind w = btnw(label) - zz(4.0)
+    return btn(x, y, w, zz(26.0), label, pick(on, "yellow", "plain"))
+}
+
+fn trigger_panel(x, y, w, h) {
+    vline(x, y, h, C_LINE)
+    bind px = x + zz(10.0)
+    bind cw = w - zz(20.0)
+    bind cy = y + zz(10.0)
+    tag(px, cy, "TRIGGER")
+    bind cy = cy + zz(30.0)
+    ed_check()
+    bind mode = st_get("trg_mode", "none")
+    bind modes = ["repeat", "once", "boot", "login", "cron"]
+    bind labels = ["Repeat", "Once", "At boot", "At sign-in", "Cron"]
+    bind bx = px
+    bind i = 0.0
+    while i < 5.0 {
+        bind lab = list_get(labels, i)
+        bind m = list_get(modes, i)
+        bind on = mode == m
+        if m == "boot" { bind on = stmt_index("at_boot") >= 0.0 && str_find(list_get(st_get("ed_lines", []), stmt_index("at_boot")), "yes") >= 0.0 }
+        if m == "login" { bind on = stmt_index("at_login") >= 0.0 && str_find(list_get(st_get("ed_lines", []), stmt_index("at_login")), "yes") >= 0.0 }
+        if bx + btnw(lab) > px + cw {
+            bind bx = px
+            bind cy = cy + zz(32.0)
+        }
+        if chip(bx, cy, lab, on) {
+            if m == "boot" || m == "login" {
+                bind word = pick(m == "boot", "at_boot", "at_login")
+                set_stmt_at(stmt_index(word), "    " + word + pick(on, " no", " yes"))
+            } else {
+                st_set("trg_mode", m)
+                if m == "repeat" && fv("trg_n") == "" {
+                    fset("trg_n", "1")
+                    st_set("trg_unit", "h")
+                    fset("trg_from", "08:00")
+                    fset("trg_to", "22:00")
+                    st_set("trg_days", 127.0)
+                }
+                if m == "once" {
+                    fset("trg_date", date_text(today() + 1.0))
+                    fset("trg_time", "09:00")
+                }
+                if m == "cron" && fv("trg_cron") == "" { fset("trg_cron", "0 9 * * 1-5") }
+                trigger_write()
+            }
+        }
+        bind bx = bx + btnw(lab)
+        bind i = i + 1.0
+    }
+    bind cy = cy + zz(36.0)
+    bind fh = zz(26.0)
+    bind changed = false
+    if mode == "repeat" {
+        tmid(px, cy, fh, 13.0, C_TEXT, "Every")
+        bind fx = px + tw(13.0, "Every") + zz(8.0)
+        bind old = fv("trg_n")
+        ffield("trg_n", fx, cy, zz(40.0), fh, "1")
+        if fv("trg_n") != old { bind changed = true }
+        bind fx = fx + zz(46.0)
+        bind unit = st_get("trg_unit", "h")
+        bind uname = pick(unit == "m", "minutes", pick(unit == "h", "hours", "days"))
+        if btn(fx, cy, btnw("minutes"), fh, uname, "plain") {
+            st_set("trg_unit", pick(unit == "m", "h", pick(unit == "h", "d", "m")))
+            bind changed = true
+        }
+        bind cy = cy + fh + zz(8.0)
+        bind lab1 = pick(st_get("trg_unit", "h") == "d", "at", "from")
+        tmid(px, cy, fh, 13.0, C_TEXT, lab1)
+        bind fx = px + tw(13.0, "from") + zz(8.0)
+        bind old = fv("trg_from")
+        ffield("trg_from", fx, cy, zz(64.0), fh, "08:00")
+        if fv("trg_from") != old { bind changed = true }
+        if st_get("trg_unit", "h") != "d" {
+            bind fx = fx + zz(72.0)
+            tmid(fx, cy, fh, 13.0, C_TEXT, "to")
+            bind fx = fx + tw(13.0, "to") + zz(8.0)
+            bind old = fv("trg_to")
+            ffield("trg_to", fx, cy, zz(64.0), fh, "22:00")
+            if fv("trg_to") != old { bind changed = true }
+        }
+        bind cy = cy + fh + zz(8.0)
+        bind dm = st_get("trg_days", 127.0)
+        bind i = 0.0
+        while i < 7.0 {
+            bind on = bit_on(dm, i)
+            bind dx = px + i * zz(36.0)
+            fillr(dx, cy, zz(32.0), zz(22.0), pick(on, C_YEL_BG, C_BTN))
+            frame(dx, cy, zz(32.0), zz(22.0), pick(on, C_YEL_BD, C_BTN_BD))
+            tc(dx + zz(16.0), cy + zz(4.0), 11.0, pick(on, C_YEL_TX, C_DIM2), list_get(WD_SHORT, i))
+            if click(dx, cy, zz(32.0), zz(22.0)) {
+                bind nm = pick(on, dm - pow2(i), dm + pow2(i))
+                if nm > 0.5 { st_set("trg_days", nm) }
+                bind changed = true
+            }
+            bind i = i + 1.0
+        }
+        bind cy = cy + zz(30.0)
+    } else if mode == "once" {
+        tmid(px, cy, fh, 13.0, C_TEXT, "On")
+        bind old = fv("trg_date") + fv("trg_time")
+        ffield("trg_date", px + zz(30.0), cy, zz(110.0), fh, "2026-11-20")
+        tmid(px + zz(148.0), cy, fh, 13.0, C_TEXT, "at")
+        ffield("trg_time", px + zz(170.0), cy, zz(64.0), fh, "14:00")
+        if fv("trg_date") + fv("trg_time") != old { bind changed = true }
+        bind cy = cy + fh + zz(10.0)
+    } else if mode == "cron" {
+        bind old = fv("trg_cron")
+        ffield("trg_cron", px, cy, cw, fh, "m h dom mon dow")
+        if fv("trg_cron") != old { bind changed = true }
+        bind cy = cy + fh + zz(10.0)
+    } else {
+        tx(px, cy, 12.0, C_DIM, pick(mode == "none", "No timer: Run now, at boot or at sign-in.", ""))
+        bind cy = cy + zz(22.0)
+    }
+    if changed { trigger_write() }
+    # facts from the kernel's parse
+    bind info = st_get("ed_info", [])
+    if len(info) > 7.5 {
+        bind gx = px + zz(90.0)
+        tx(px, cy, 13.0, C_DIM, "Cron")
+        tfit(gx, cy, cw - zz(90.0), 13.0, C_YEL_TX, pick(list_get(info, 2.0) == "", "(none exact)", list_get(info, 2.0)))
+        bind cy = cy + zz(22.0)
+        tx(px, cy, 13.0, C_DIM, "If missed")
+        bind ml = list_get(info, 3.0)
+        tfit(gx, cy, cw - zz(90.0), 13.0, C_TEXT, ml)
+        if click(gx, cy - zz(2.0), cw - zz(90.0), zz(20.0)) {
+            set_stmt_at(stmt_index("missed"), pick(str_starts_with(ml, "skip"), "    missed   catchup", "    missed   skip"))
+        }
+        bind cy = cy + zz(22.0)
+        tx(px, cy, 13.0, C_DIM, "Runs")
+        bind runs = pick(list_get(info, 6.0), "when you are signed in", "at boot, with LingCal closed")
+        if list_get(info, 7.0) != "" { bind runs = runs + "; keyring: " + list_get(info, 7.0) }
+        bind rl = wrap(runs, cw - zz(90.0), 13.0)
+        bind k = 0.0
+        while k < len(rl) && k < 2.0 {
+            tx(gx, cy, 13.0, C_TEXT, list_get(rl, k))
+            bind cy = cy + zz(20.0)
+            bind k = k + 1.0
+        }
+        bind cy = cy + zz(4.0)
+        bind nx = ""
+        bind k = 8.0
+        while k < len(info) && k < 13.0 {
+            bind nx = pick(nx == "", list_get(info, k), nx + " · " + list_get(info, k))
+            bind k = k + 1.0
+        }
+        if nx == "" { bind nx = "no timed runs" }
+        bind nl = wrap("next: " + nx, cw - zz(16.0), 11.0)
+        bind bh2 = len(nl) * zz(17.0) + zz(12.0)
+        frame(px, cy, cw, bh2, C_LINE)
+        bind k = 0.0
+        while k < len(nl) {
+            tx(px + zz(8.0), cy + zz(6.0) + k * zz(17.0), 11.0, C_DIM3, list_get(nl, k))
+            bind k = k + 1.0
+        }
+        bind cy = cy + bh2 + zz(14.0)
+    } else {
+        bind cy = cy + zz(10.0)
+    }
+    tag(px, cy, "ACTIONS")
+    bind cy = cy + zz(30.0)
+    bind acts = ["Screenshot|purple|screenshot", "Record screen|purple|screenrec", "Send via SFTP|teal|sftp", "Run over SSH|teal|ssh", "Run command|navy|shell", "Open app|navy|app", "Notify / remind|green|notify", "Play sound|green|play", "Copy / move file|orange|copy", "HTTP request|orange|http", "Wait / delay|olive|wait", "If / else|olive|ifelse"]
+    bind aw = (cw - zz(6.0)) * 0.5
+    bind ah = zz(30.0)
+    bind i = 0.0
+    while i < len(acts) {
+        bind p = str_split(list_get(acts, i), "|")
+        bind ax = px + modf(i, 2.0) * (aw + zz(6.0))
+        bind ay = cy + floor(i / 2.0) * (ah + zz(6.0))
+        bind hv = hot(ax, ay, aw, ah)
+        fillr(ax, ay, aw, ah, pick(hv, C_BTN_HOV, C_BTN))
+        frame(ax, ay, aw, ah, C_BTN_BD)
+        bind ci = col_named(list_get(p, 1.0))
+        fillr(ax + zz(8.0), ay + (ah - zz(10.0)) * 0.5, zz(10.0), zz(10.0), col_hi(ci))
+        tfit(ax + zz(24.0), ay + (ah - 12.0 * kk() * 1.25) * 0.5, aw - zz(28.0), 12.0, C_TEXT, list_get(p, 0.0))
+        if click(ax, ay, aw, ah) { add_action(list_get(p, 2.0)) }
+        bind i = i + 1.0
+    }
+    bind cy = cy + 6.0 * (ah + zz(6.0)) + zz(8.0)
+    bind note = wrap("Click an action to add it as the next step. Secrets (SSH keys, passwords) come from the keyring, never the file.", cw, 11.0)
+    bind k = 0.0
+    while k < len(note) && cy < y + h - zz(14.0) {
+        tx(px, cy, 11.0, C_DIM, list_get(note, k))
+        bind cy = cy + zz(16.0)
+        bind k = k + 1.0
+    }
+    return 0.0
+}
+
+# a step name not used yet
+fn fresh_step(base) {
+    bind lines = st_get("ed_lines", [])
+    bind name = base
+    bind n = 2.0
+    bind used = true
+    while used {
+        bind used = false
+        bind i = 0.0
+        while i < len(lines) {
+            if str_starts_with(str_trim(list_get(lines, i)), "step " + name + " ") { bind used = true }
+            bind i = i + 1.0
+        }
+        if used {
+            bind name = base + num_str(n)
+            bind n = n + 1.0
+        }
+    }
+    return name
+}
+fn last_step_name() {
+    bind lines = st_get("ed_lines", [])
+    bind name = ""
+    bind i = 0.0
+    while i < len(lines) {
+        bind t = str_trim(list_get(lines, i))
+        if str_starts_with(t, "step ") {
+            bind rest = str_trim(str_slice(t, 5.0, str_len(t) - 5.0))
+            bind name = first_word(str_replace(rest, "=", " "))
+        }
+        bind i = i + 1.0
+    }
+    return name
+}
+
+fn add_action(kind) {
+    bind last = last_step_name()
+    bind add = []
+    if kind == "screenshot" { bind add = ["step " + fresh_step("shot") + " = screenshot(screen: \"all\")"] }
+    if kind == "screenrec" { bind add = ["step " + fresh_step("rec") + " = screenrec(secs: 30)"] }
+    if kind == "sftp" {
+        bind f = pick(last == "", "\"Documents/report.txt\"", last)
+        bind add = ["step " + fresh_step("upload") + " = sftp.put(" + f + ", \"user@nas.local:/backup/{date}/\",", "                       key: keyring(\"nas\"), retries: 3)"]
+    }
+    if kind == "ssh" { bind add = ["step " + fresh_step("remote") + " = ssh.run(\"user@nas.local\", \"uptime\", key: keyring(\"nas\"))"] }
+    if kind == "shell" { bind add = ["step " + fresh_step("info") + " = shell(\"hwinfo\")"] }
+    if kind == "app" { bind add = ["step " + fresh_step("app") + " = app.open(\"LingStationX\")"] }
+    if kind == "notify" { bind add = ["step " + fresh_step("note") + " = notify(\"{job} finished\", sound: \"soft\")"] }
+    if kind == "play" { bind add = ["step " + fresh_step("ding") + " = play(\"chime\")"] }
+    if kind == "copy" { bind add = ["step " + fresh_step("copied") + " = copy(\"Documents/report.txt\", \"/media/usb0/\")"] }
+    if kind == "http" { bind add = ["step " + fresh_step("page") + " = http.get(\"https://example.com/\")"] }
+    if kind == "wait" { bind add = ["step " + fresh_step("pause") + " = wait(30s)"] }
+    if kind == "ifelse" {
+        if last == "" {
+            status("If / else tests an earlier step: add one first", C_WARN)
+            return 0.0
+        }
+        bind add = ["step " + fresh_step("worked") + " = notify(\"" + last + " worked\")    when " + last + ".ok", "step " + fresh_step("broke") + " = notify(\"" + last + " failed: {error}\", sound: \"alarm\")    when " + last + ".failed"]
+    }
+    # after the last step (before on_fail / on_ok), else at the end
+    bind lines = st_get("ed_lines", [])
+    bind at = len(lines)
+    bind i = 0.0
+    bind depth = 0.0
+    while i < len(lines) {
+        bind t = str_trim(list_get(lines, i))
+        if str_starts_with(t, "step ") || depth > 0.0 { bind at = i + 1.0 }
+        bind depth = max(0.0, depth + paren_delta(list_get(lines, i)))
+        bind i = i + 1.0
+    }
+    bind k = 0.0
+    while k < len(add) {
+        bind lines = list_ins(lines, at + k, list_get(add, k))
+        bind k = k + 1.0
+    }
+    st_set("ed_lines", lines)
+    st_set("ed_row", at)
+    st_set("ed_col", 0.0)
+    ed_changed()
+    status("Added a step: edit its arguments in the script", C_GREEN)
+    return 0.0
+}
+
+# ── the run log, commands ────────────────────────────────────────────────────
+fn log_view(x, y, w, h) {
+    fillr(x, y, w, h, C_BG)
+    if st_get("lg_key", "") != num_str(ver()) {
+        st_set("lg", os_sched_log("", 300.0))
+        st_set("lg_key", num_str(ver()))
+    }
+    bind rows = st_get("lg", [])
+    bind c1 = x + zz(16.0)
+    bind c2 = c1 + zz(130.0)
+    bind c3 = c2 + zz(200.0)
+    bind c4 = c3 + zz(80.0)
+    bind c5 = x + w - zz(70.0)
+    bind cy = y + zz(12.0)
+    tx(c1, cy, 12.0, C_DIM2, "Started")
+    tx(c2, cy, 12.0, C_DIM2, "Automation")
+    tx(c3, cy, 12.0, C_DIM2, "Result")
+    tx(c4, cy, 12.0, C_DIM2, "What happened")
+    tx(c5, cy, 12.0, C_DIM2, "Took")
+    hline(x, cy + zz(22.0), w, C_LINE)
+    bind cy = cy + zz(30.0)
+    bind sc = max(0.0, st_get("lg_scroll", 0.0) - wheel_in(x, y, w, h) * 3.0)
+    st_set("lg_scroll", min(sc, max(0.0, len(rows) - 5.0)))
+    bind k = floor(st_get("lg_scroll", 0.0))
+    while k < len(rows) && cy < y + h - zz(20.0) {
+        bind r = list_get(rows, k)
+        bind st = list_get(r, 3.0)
+        bind col = pick(st == "ok", C_GREEN, pick(st == "failed", C_RED, C_WARN))
+        if modf(k, 2.0) > 0.5 { fillr(x, cy - zz(3.0), w, zz(22.0), 788495.0) }
+        tx(c1, cy, 12.0, C_TEXT, os_cal_fmt(list_get(r, 0.0), "rel"))
+        tfit(c2, cy, c3 - c2 - zz(10.0), 12.0, C_STRONG, pick(list_get(r, 2.0) == "", list_get(r, 1.0), list_get(r, 2.0)))
+        tx(c3, cy, 12.0, col, st)
+        tfit(c4, cy, c5 - c4 - zz(10.0), 12.0, C_TEXT, list_get(r, 5.0))
+        tx(c5, cy, 12.0, C_DIM, num_str(round(list_get(r, 4.0) / 100.0) / 10.0) + " s")
+        bind cy = cy + zz(22.0)
+        bind k = k + 1.0
+    }
+    if len(rows) < 0.5 { tx(c1, cy, 13.0, C_DIM, "No runs logged yet. The log never contains passwords or keys.") }
+    return 0.0
+}
+
+bind CMDS = ["hwinfo|the PC's hardware report (Specs)", "hitches|frames that took too long, and why", "report|a full system report for bug hunting", "perf|frame timing right now", "df|free space on the drives", "info|this machine at a glance", "running|apps and services running", "cores|per-core load", "ls|the files in your home", "motd|the login message"]
+
+fn cmds_view(x, y, w, h) {
+    fillr(x, y, w, h, C_BG)
+    bind lw = zz(380.0)
+    bind cy = y + zz(14.0)
+    tx(x + zz(16.0), cy, 14.0, C_STRONG, "LingOS shell commands")
+    tx(x + zz(16.0), cy + zz(22.0), 12.0, C_DIM, "Use them in a job as  shell(\"hwinfo\")  -- the output is the step's .out")
+    bind cy = cy + zz(52.0)
+    bind i = 0.0
+    while i < len(CMDS) {
+        bind p = str_split(list_get(CMDS, i), "|")
+        bind rh = zz(40.0)
+        bind on = st_get("cmd_sel", "") == list_get(p, 0.0)
+        if on { fillr(x + zz(10.0), cy, lw - zz(20.0), rh, C_SEG_ON) } else if hot(x + zz(10.0), cy, lw - zz(20.0), rh) { fillr(x + zz(10.0), cy, lw - zz(20.0), rh, C_BTN) }
+        tx(x + zz(20.0), cy + zz(4.0), 14.0, C_BLUE, list_get(p, 0.0))
+        tfit(x + zz(20.0), cy + zz(22.0), lw - zz(40.0), 11.0, C_DIM, list_get(p, 1.0))
+        if click(x + zz(10.0), cy, lw - zz(20.0), rh) {
+            st_set("cmd_sel", list_get(p, 0.0))
+            st_set("cmd_out", str_split(os_sched_shell(list_get(p, 0.0)), "\n"))
+            st_set("cmd_scroll", 0.0)
+        }
+        bind cy = cy + rh + zz(4.0)
+        bind i = i + 1.0
+    }
+    bind ox = x + lw
+    bind ow = w - lw
+    vline(ox, y, h, C_LINE)
+    fillr(ox + zz(10.0), y + zz(10.0), ow - zz(20.0), h - zz(20.0), C_CODE_BG)
+    bind out = st_get("cmd_out", [])
+    if len(out) < 0.5 {
+        tx(ox + zz(24.0), y + zz(24.0), 13.0, C_DIM, "Click a command to run it here (as " + os_cal_user() + ").")
+        return 0.0
+    }
+    bind sc = max(0.0, st_get("cmd_scroll", 0.0) - wheel_in(ox, y, ow, h) * 3.0)
+    st_set("cmd_scroll", min(sc, max(0.0, len(out) - 5.0)))
+    bind k = floor(st_get("cmd_scroll", 0.0))
+    bind ly = y + zz(20.0)
+    px_clip(ox + zz(10.0), y + zz(10.0), ow - zz(20.0), h - zz(20.0))
+    while k < len(out) && ly < y + h - zz(20.0) {
+        tx(ox + zz(20.0), ly, 12.0, C_TEXT, str_replace(list_get(out, k), "\t", "    "))
+        bind ly = ly + zz(18.0)
+        bind k = k + 1.0
+    }
+    px_unclip()
+    if btn(ox + ow - zz(20.0) - btnw("Copy"), y + zz(16.0), btnw("Copy"), zz(24.0), "Copy", "plain") {
+        clipboard_set(os_sched_shell(st_get("cmd_sel", "")))
+        status("Copied the output", C_GREEN)
+    }
+    return 0.0
+}
+
+# ── dialogs ──────────────────────────────────────────────────────────────────
+# a centred dialog frame; returns [x, y, w, h] of its body
+fn dialog(w0, h0, title, accent) {
+    bind ww = get_width()
+    bind hh = get_height()
+    px_rect(0.0, 0.0, ww, hh, 0.0, 0.5)
+    bind w = min(zz(w0), ww - zz(40.0))
+    bind h = min(zz(h0), hh - TOP_Y - zz(30.0))
+    bind x = floor((ww - w) * 0.5)
+    bind y = floor(TOP_Y + (hh - TOP_Y - h) * 0.45)
+    px_rect(x + zz(5.0), y + zz(6.0), w, h, 0.0, 0.5)
+    fillr(x, y, w, h, C_POPUP)
+    frame(x, y, w, h, C_BTN_BD)
+    hatch(x + 1.0, y + 1.0, w - 2.0, zz(26.0), col_hi(accent), col_lo(accent))
+    tx(x + zz(12.0), y + zz(6.0), 13.0, C_WHITE, title)
+    return [x, y + zz(28.0), w, h - zz(28.0)]
+}
+fn modal_close() {
+    st_set("modal", "")
+    st_set("focus", "")
+}
+
+# ── the event editor ─────────────────────────────────────────────────────────
+fn ev_reset() {
+    st_set("ev_id", 0.0)
+    st_set("ev_series", 0.0)
+    st_set("ev_occ", 0.0 - 1.0)
+    st_set("ev_task", 0.0)
+    st_set("ev_allday", 0.0)
+    st_set("ev_freq", "")
+    st_set("ev_days", 0.0)
+    st_set("ev_mmode", "day")
+    st_set("ev_endmode", "never")
+    st_set("ev_rem", [10.0])
+    st_set("ev_snd", 1.0)
+    st_set("ev_err", "")
+    bind cl = cals()
+    st_set("ev_cal", pick(len(cl) > 0.5, list_get(list_get(cl, 0.0), 0.0), "Personal"))
+    fset("ev_title", "")
+    fset("ev_loc", "")
+    fset("ev_note", "")
+    fset("ev_every", "1")
+    fset("ev_until", "")
+    fset("ev_count", "10")
+    fset("ev_todate", "")
+}
+
+fn new_event(day, start, dur, task) {
+    ev_reset()
+    bind s = start
+    if s < 0.0 {
+        bind s = pick(day == today(), (floor(modf(now_lm(), 1440.0) / 60.0) + 1.0) * 60.0, 540.0)
+        if s >= 1440.0 { bind s = 1380.0 }
+    }
+    fset("ev_date", date_text(day))
+    fset("ev_start", hm(s))
+    fset("ev_end", hm(s + max(15.0, dur)))
+    st_set("ev_task", pick(task, 1.0, 0.0))
+    st_set("modal", "event")
+    st_set("focus", "ev_title")
+    # the key that opened the dialog (N) is not the title's first letter
+    st_set("typed", "")
+}
+
+fn edit_event(id, day) {
+    bind r = os_cal_event(id)
+    if len(r) < 0.5 { return 0.0 }
+    ev_reset()
+    st_set("ev_id", id)
+    fset("ev_title", list_get(r, 0.0))
+    st_set("ev_cal", list_get(r, 1.0))
+    st_set("ev_allday", pick(list_get(r, 2.0), 1.0, 0.0))
+    bind span = list_get(r, 5.0) - list_get(r, 3.0)
+    bind d = pick(list_get(r, 7.0) == "", list_get(r, 3.0), day)
+    fset("ev_date", date_text(d))
+    fset("ev_todate", pick(list_get(r, 2.0) && span > 0.5, date_text(d + span), ""))
+    fset("ev_start", hm(list_get(r, 4.0)))
+    bind dur = span * 1440.0 + list_get(r, 6.0) - list_get(r, 4.0)
+    fset("ev_end", hm(list_get(r, 4.0) + max(0.0, dur)))
+    st_set("ev_freq", list_get(r, 7.0))
+    fset("ev_every", num_str(max(1.0, list_get(r, 8.0))))
+    st_set("ev_days", list_get(r, 9.0))
+    st_set("ev_mmode", pick(list_get(r, 10.0) == "nth", "nth", "day"))
+    if list_get(r, 14.0) >= 0.0 {
+        st_set("ev_endmode", "until")
+        fset("ev_until", date_text(list_get(r, 14.0)))
+    } else if list_get(r, 15.0) > 0.5 {
+        st_set("ev_endmode", "count")
+        fset("ev_count", num_str(list_get(r, 15.0)))
+    }
+    bind rem = []
+    bind snd = 0.0
+    bind parts = str_split(list_get(r, 16.0), ",")
+    bind i = 0.0
+    while i < len(parts) {
+        bind p = str_split(list_get(parts, i), ":")
+        if list_get(p, 0.0) != "" {
+            bind rem = list_push(rem, to_number(list_get(p, 0.0)))
+            if list_get(p, 1.0) == "1" { bind snd = 1.0 }
+        }
+        bind i = i + 1.0
+    }
+    st_set("ev_rem", rem)
+    st_set("ev_snd", snd)
+    fset("ev_loc", list_get(r, 17.0))
+    fset("ev_note", list_get(r, 18.0))
+    st_set("ev_task", pick(list_get(r, 19.0), 1.0, 0.0))
+    st_set("ev_done", pick(list_get(r, 20.0), 1.0, 0.0))
+    if list_get(r, 7.0) != "" {
+        st_set("ev_series", id)
+        st_set("ev_occ", day)
+        st_set("ev_series_start", list_get(r, 3.0))
+    }
+    st_set("modal", "event")
+    return 0.0
+}
+
+# the date field as a day number (-1 if it is not a date)
+fn parse_day(s) {
+    bind p = str_split(str_trim(s), "-")
+    if len(p) != 3.0 { return 0.0 - 1.0 }
+    bind y = to_number(list_get(p, 0.0))
+    bind m = to_number(list_get(p, 1.0))
+    bind d = to_number(list_get(p, 2.0))
+    if y < 1900.0 || m < 1.0 || m > 12.0 || d < 1.0 || d > 31.0 { return 0.0 - 1.0 }
+    return os_cal_day(y, m, d)
+}
+
+fn ev_rule(date_s) {
+    bind f = st_get("ev_freq", "")
+    if f == "" { return "" }
+    bind r = f
+    bind n = max(1.0, floor(to_number(fv("ev_every"))))
+    if n > 1.0 { bind r = r + " every " + num_str(n) }
+    if f == "weekly" {
+        bind dm = st_get("ev_days", 0.0)
+        if dm < 0.5 {
+            bind dd = parse_day(date_s)
+            if dd >= 0.0 { bind dm = pow2(weekday(dd)) }
+        }
+        bind dt = days_text(dm)
+        if dt == "" { bind dt = "daily" }
+        bind r = r + " on " + str_replace(str_replace(dt, "weekdays", "mon-fri"), "weekends", "sat,sun")
+        if dt == "daily" { bind r = f + pick(n > 1.0, " every " + num_str(n), "") + " on mon,tue,wed,thu,fri,sat,sun" }
+    }
+    if f == "monthly" {
+        bind dd = parse_day(date_s)
+        if dd >= 0.0 {
+            bind c = os_cal_civil(dd)
+            if st_get("ev_mmode", "day") == "nth" {
+                bind nth = floor((list_get(c, 2.0) - 1.0) / 7.0) + 1.0
+                bind ordw = pick(nth == 1.0, "1st", pick(nth == 2.0, "2nd", pick(nth == 3.0, "3rd", "4th")))
+                if list_get(c, 2.0) + 7.0 > list_get(c, 4.0) { bind ordw = "last" }
+                bind r = r + " on " + ordw + " " + list_get(WD_WORD, list_get(c, 3.0))
+            } else {
+                bind r = r + " on day " + num_str(list_get(c, 2.0))
+            }
+        }
+    }
+    if st_get("ev_endmode", "never") == "until" && fv("ev_until") != "" { bind r = r + " until " + fv("ev_until") }
+    if st_get("ev_endmode", "never") == "count" { bind r = r + " count " + num_str(max(1.0, floor(to_number(fv("ev_count"))))) }
+    return r
+}
+
+# the editor's fields as an .lcal block
+fn ev_block(with_id, with_rule, date_s) {
+    bind task = st_get("ev_task", 0.0) > 0.5
+    bind b = pick(task, "task ", "event ") + quote(pick(str_trim(fv("ev_title")) == "", "(untitled)", str_trim(fv("ev_title")))) + "\n"
+    if with_id && st_get("ev_id", 0.0) > 0.5 { bind b = b + "    id " + num_str(st_get("ev_id", 0.0)) + "\n" }
+    if st_get("ev_cal", "") != "" { bind b = b + "    calendar " + quote(st_get("ev_cal", "")) + "\n" }
+    if st_get("ev_allday", 0.0) > 0.5 {
+        bind b = b + "    date " + date_s
+        if fv("ev_todate") != "" && fv("ev_todate") != date_s { bind b = b + " to " + fv("ev_todate") }
+        bind b = b + "\n"
+    } else if task {
+        bind b = b + "    due " + date_s + " " + fv("ev_start") + "\n"
+    } else {
+        bind b = b + "    start " + date_s + " " + fv("ev_start") + "\n    end " + fv("ev_end") + "\n"
+    }
+    if with_rule {
+        bind r = ev_rule(date_s)
+        if r != "" { bind b = b + "    repeat " + r + "\n" }
+    }
+    bind rem = st_get("ev_rem", [])
+    bind i = 0.0
+    while i < len(rem) {
+        bind m = list_get(rem, i)
+        bind b = b + "    remind " + pick(m < 0.5, "now", num_str(m) + "m") + pick(st_get("ev_snd", 1.0) > 0.5, " sound", "") + "\n"
+        bind i = i + 1.0
+    }
+    if str_trim(fv("ev_loc")) != "" { bind b = b + "    location " + quote(str_trim(fv("ev_loc"))) + "\n" }
+    if str_trim(fv("ev_note")) != "" { bind b = b + "    note " + quote(str_trim(fv("ev_note"))) + "\n" }
+    if task { bind b = b + "    done " + pick(st_get("ev_done", 0.0) > 0.5, "yes", "no") + "\n" }
+    return b
+}
+
+fn ev_result(r) {
+    if str_starts_with(r, "ok:") {
+        bind id = to_number(str_slice(r, 3.0, str_len(r) - 3.0))
+        modal_close()
+        select_event(id, parse_day(fv("ev_date")))
+        st_set("anchor", parse_day(fv("ev_date")))
+        status("Saved \"" + fv("ev_title") + "\" to events.lcal", C_GREEN)
+        return true
+    }
+    st_set("ev_err", str_replace(r, "err:", ""))
+    return false
+}
+
+fn ev_save() {
+    if parse_day(fv("ev_date")) < 0.0 {
+        st_set("ev_err", "the date is YYYY-MM-DD")
+        return 0.0
+    }
+    if st_get("ev_series", 0.0) > 0.5 {
+        st_set("modal", "scope_save")
+        return 0.0
+    }
+    ev_result(os_cal_put(ev_block(true, true, fv("ev_date")), 0.0, 0.0 - 1.0))
+    return 0.0
+}
+
+fn ev_dialog() {
+    bind b = dialog(640.0, 600.0, pick(st_get("ev_id", 0.0) > 0.5, "Edit ", "New ") + pick(st_get("ev_task", 0.0) > 0.5, "task", "event"), 6.0)
+    bind x = list_get(b, 0.0) + zz(16.0)
+    bind y = list_get(b, 1.0) + zz(14.0)
+    bind w = list_get(b, 2.0) - zz(32.0)
+    bind fh = zz(28.0)
+    bind lx = x
+    bind vx = x + zz(96.0)
+    bind vw = w - zz(96.0)
+    tmid(lx, y, fh, 13.0, C_DIM, "Title")
+    ffield("ev_title", vx, y, vw, fh, "What is it?")
+    bind y = y + fh + zz(10.0)
+    # kind + all day
+    tmid(lx, y, fh, 13.0, C_DIM, "Kind")
+    if chip(vx, y, "Event", st_get("ev_task", 0.0) < 0.5) { st_set("ev_task", 0.0) }
+    if chip(vx + btnw("Event"), y, "Task", st_get("ev_task", 0.0) > 0.5) { st_set("ev_task", 1.0) }
+    bind ax = vx + btnw("Event") + btnw("Task") + zz(20.0)
+    if checkbox(ax, y + zz(7.0), st_get("ev_allday", 0.0) > 0.5, C_BLUE) { st_set("ev_allday", 1.0 - st_get("ev_allday", 0.0)) }
+    tmid(ax + zz(20.0), y, fh, 13.0, C_TEXT, "All day")
+    bind y = y + fh + zz(10.0)
+    # calendar
+    tmid(lx, y, fh, 13.0, C_DIM, "Calendar")
+    bind cl = cals()
+    bind cx = vx
+    bind i = 0.0
+    while i < len(cl) {
+        bind c = list_get(cl, i)
+        bind nm = list_get(c, 0.0)
+        bind cwid = tw(12.0, nm) + zz(30.0)
+        if cx + cwid > vx + vw {
+            bind cx = vx
+            bind y = y + fh + zz(4.0)
+        }
+        bind on = st_get("ev_cal", "") == nm
+        fillr(cx, y, cwid, fh, pick(on, col_bg(list_get(c, 1.0)), C_BTN))
+        frame(cx, y, cwid, fh, pick(on, col_hi(list_get(c, 1.0)), C_BTN_BD))
+        hatch(cx + zz(7.0), y + (fh - zz(10.0)) * 0.5, zz(10.0), zz(10.0), col_hi(list_get(c, 1.0)), col_lo(list_get(c, 1.0)))
+        tmid(cx + zz(22.0), y, fh, 12.0, pick(on, C_STRONG, C_TEXT), nm)
+        if click(cx, y, cwid, fh) { st_set("ev_cal", nm) }
+        bind cx = cx + cwid + zz(6.0)
+        bind i = i + 1.0
+    }
+    if len(cl) < 0.5 { tmid(vx, y, fh, 12.0, C_DIM, "(none: \"Personal\" is made for you)") }
+    bind y = y + fh + zz(10.0)
+    # when
+    tmid(lx, y, fh, 13.0, C_DIM, pick(st_get("ev_task", 0.0) > 0.5, "Due", "When"))
+    ffield("ev_date", vx, y, zz(118.0), fh, "YYYY-MM-DD")
+    bind wx = vx + zz(126.0)
+    if st_get("ev_allday", 0.0) > 0.5 {
+        tmid(wx, y, fh, 13.0, C_DIM, "to")
+        ffield("ev_todate", wx + zz(26.0), y, zz(118.0), fh, "(same day)")
+    } else {
+        ffield("ev_start", wx, y, zz(70.0), fh, "09:00")
+        if st_get("ev_task", 0.0) < 0.5 {
+            tmid(wx + zz(78.0), y, fh, 13.0, C_DIM, "-")
+            ffield("ev_end", wx + zz(92.0), y, zz(70.0), fh, "10:00")
+        }
+    }
+    bind y = y + fh + zz(10.0)
+    # repeat
+    tmid(lx, y, fh, 13.0, C_DIM, "Repeat")
+    bind freqs = ["", "daily", "weekly", "monthly", "yearly"]
+    bind fl = ["Never", "Daily", "Weekly", "Monthly", "Yearly"]
+    bind cx = vx
+    bind i = 0.0
+    while i < 5.0 {
+        if chip(cx, y, list_get(fl, i), st_get("ev_freq", "") == list_get(freqs, i)) { st_set("ev_freq", list_get(freqs, i)) }
+        bind cx = cx + btnw(list_get(fl, i))
+        bind i = i + 1.0
+    }
+    bind y = y + fh + zz(8.0)
+    bind f = st_get("ev_freq", "")
+    if f != "" {
+        tmid(vx, y, fh, 13.0, C_TEXT, "every")
+        ffield("ev_every", vx + zz(48.0), y, zz(44.0), fh, "1")
+        tmid(vx + zz(100.0), y, fh, 13.0, C_TEXT, pick(f == "daily", "days", pick(f == "weekly", "weeks", pick(f == "monthly", "months", "years"))))
+        if f == "weekly" {
+            bind dm = st_get("ev_days", 0.0)
+            if dm < 0.5 {
+                bind dd = parse_day(fv("ev_date"))
+                if dd >= 0.0 { bind dm = pow2(weekday(dd)) }
+            }
+            bind i = 0.0
+            while i < 7.0 {
+                bind on = bit_on(dm, i)
+                bind dx = vx + zz(160.0) + i * zz(34.0)
+                fillr(dx, y + zz(3.0), zz(30.0), fh - zz(6.0), pick(on, C_YEL_BG, C_BTN))
+                frame(dx, y + zz(3.0), zz(30.0), fh - zz(6.0), pick(on, C_YEL_BD, C_BTN_BD))
+                tc(dx + zz(15.0), y + zz(7.0), 11.0, pick(on, C_YEL_TX, C_DIM2), list_get(WD_SHORT, i))
+                if click(dx, y, zz(30.0), fh) {
+                    bind nm = pick(on, dm - pow2(i), dm + pow2(i))
+                    if nm > 0.5 { st_set("ev_days", nm) }
+                }
+                bind i = i + 1.0
+            }
+        }
+        if f == "monthly" {
+            bind dd = parse_day(fv("ev_date"))
+            bind lab1 = "on day ?"
+            bind lab2 = "on the nth weekday"
+            if dd >= 0.0 {
+                bind c = os_cal_civil(dd)
+                bind lab1 = "on day " + num_str(list_get(c, 2.0))
+                bind nth = floor((list_get(c, 2.0) - 1.0) / 7.0) + 1.0
+                bind ordw = pick(nth == 1.0, "1st", pick(nth == 2.0, "2nd", pick(nth == 3.0, "3rd", "4th")))
+                if list_get(c, 2.0) + 7.0 > list_get(c, 4.0) { bind ordw = "last" }
+                bind lab2 = "on the " + ordw + " " + list_get(WD_NAME, list_get(c, 3.0))
+            }
+            if chip(vx + zz(160.0), y, lab1, st_get("ev_mmode", "day") == "day") { st_set("ev_mmode", "day") }
+            if chip(vx + zz(160.0) + btnw(lab1), y, lab2, st_get("ev_mmode", "day") == "nth") { st_set("ev_mmode", "nth") }
+        }
+        bind y = y + fh + zz(8.0)
+        tmid(vx, y, fh, 13.0, C_TEXT, "ends")
+        bind cx = vx + zz(48.0)
+        if chip(cx, y, "Never", st_get("ev_endmode", "never") == "never") { st_set("ev_endmode", "never") }
+        bind cx = cx + btnw("Never")
+        if chip(cx, y, "Until", st_get("ev_endmode", "never") == "until") {
+            st_set("ev_endmode", "until")
+            if fv("ev_until") == "" { fset("ev_until", date_text(parse_day(fv("ev_date")) + 90.0)) }
+        }
+        bind cx = cx + btnw("Until")
+        if chip(cx, y, "After", st_get("ev_endmode", "never") == "count") { st_set("ev_endmode", "count") }
+        bind cx = cx + btnw("After") + zz(6.0)
+        if st_get("ev_endmode", "never") == "until" { ffield("ev_until", cx, y, zz(118.0), fh, "YYYY-MM-DD") }
+        if st_get("ev_endmode", "never") == "count" {
+            ffield("ev_count", cx, y, zz(50.0), fh, "10")
+            tmid(cx + zz(58.0), y, fh, 13.0, C_TEXT, "times")
+        }
+        bind y = y + fh + zz(10.0)
+    }
+    # reminders
+    tmid(lx, y, fh, 13.0, C_DIM, "Remind")
+    bind rem = st_get("ev_rem", [])
+    bind cx = vx
+    bind i = 0.0
+    while i < len(rem) {
+        bind m = list_get(rem, i)
+        bind lab = pick(m < 0.5, "at start", pick(modf(m, 1440.0) < 0.5 && m >= 1440.0, num_str(m / 1440.0) + " d", pick(modf(m, 60.0) < 0.5 && m >= 60.0, num_str(m / 60.0) + " h", num_str(m) + " min"))) + "  x"
+        bind cw2 = btnw(lab)
+        if btn(cx, y, cw2, fh, lab, "plain") { st_set("ev_rem", list_del(rem, i)) }
+        bind cx = cx + cw2 + zz(4.0)
+        bind i = i + 1.0
+    }
+    bind adds = [5.0, 10.0, 30.0, 60.0, 1440.0]
+    bind al = ["+5m", "+10m", "+30m", "+1h", "+1d"]
+    bind i = 0.0
+    while i < 5.0 && cx + btnw(list_get(al, i)) < vx + vw {
+        if btn(cx, y, btnw(list_get(al, i)), fh, list_get(al, i), "tab") && !has(st_get("ev_rem", []), list_get(adds, i)) && len(st_get("ev_rem", [])) < 8.0 { st_set("ev_rem", list_push(st_get("ev_rem", []), list_get(adds, i))) }
+        bind cx = cx + btnw(list_get(al, i))
+        bind i = i + 1.0
+    }
+    bind y = y + fh + zz(6.0)
+    if checkbox(vx, y + zz(4.0), st_get("ev_snd", 1.0) > 0.5, C_BLUE) { st_set("ev_snd", 1.0 - st_get("ev_snd", 1.0)) }
+    tx(vx + zz(20.0), y + zz(2.0), 13.0, C_TEXT, "with a sound (a desktop toast either way, LingCal open or not)")
+    bind y = y + zz(28.0)
+    tmid(lx, y, fh, 13.0, C_DIM, "Location")
+    ffield("ev_loc", vx, y, vw, fh, "where")
+    bind y = y + fh + zz(10.0)
+    tmid(lx, y, fh, 13.0, C_DIM, "Notes")
+    ffield("ev_note", vx, y, vw, fh, "notes")
+    bind y = y + fh + zz(12.0)
+    if st_get("ev_err", "") != "" { tfit(x, y, w, 12.0, C_RED, st_get("ev_err", "")) }
+    # buttons
+    bind by = list_get(b, 1.0) + list_get(b, 3.0) - zz(44.0)
+    bind bh = zz(30.0)
+    if btn(x, by, btnw("Save"), bh, "Save", "blue") || st_get("tf_enter", "") == "ev_title" { ev_save() }
+    st_set("tf_enter", "")
+    if btn(x + btnw("Save") + zz(8.0), by, btnw("Cancel"), bh, "Cancel", "plain") { modal_close() }
+    if st_get("ev_id", 0.0) > 0.5 {
+        bind dx = x + w - btnw("Delete")
+        if btn(dx, by, btnw("Delete"), bh, "Delete", "red") {
+            if st_get("ev_series", 0.0) > 0.5 {
+                st_set("pend_del", [st_get("ev_id", 0.0), st_get("ev_occ", 0.0)])
+                st_set("modal", "scope_del")
+            } else {
+                os_cal_delete(st_get("ev_id", 0.0), 0.0 - 1.0)
+                st_set("sel_kind", "")
+                modal_close()
+                status("Deleted", C_GREEN)
+            }
+        }
+    }
+    return 0.0
+}
+
+# this occurrence, or the whole series? (save / move / delete of a repeating event)
+fn scope_dialog() {
+    bind kind = st_get("modal", "")
+    bind title = pick(kind == "scope_del", "Delete a repeating event", pick(kind == "scope_move", "Move a repeating event", "Change a repeating event"))
+    bind b = dialog(460.0, 170.0, title, 6.0)
+    bind x = list_get(b, 0.0) + zz(16.0)
+    bind y = list_get(b, 1.0) + zz(16.0)
+    tx(x, y, 13.0, C_TEXT, "This is one occurrence of a series.")
+    tx(x, y + zz(20.0), 13.0, C_DIM, "Change just this one, or every occurrence?")
+    bind by = y + zz(56.0)
+    bind bh = zz(30.0)
+    bind one = btn(x, by, btnw("This event"), bh, "This event", "blue")
+    bind all = btn(x + btnw("This event") + zz(8.0), by, btnw("All events"), bh, "All events", "plain")
+    bind cancel = btn(x + btnw("This event") + btnw("All events") + zz(16.0), by, btnw("Cancel"), bh, "Cancel", "plain")
+    if cancel {
+        st_set("modal", pick(kind == "scope_save", "event", ""))
+        return 0.0
+    }
+    if !(one || all) { return 0.0 }
+    if kind == "scope_move" {
+        bind p = st_get("pend_move", [])
+        bind nid = os_cal_move(list_get(p, 0.0), list_get(p, 1.0), list_get(p, 2.0), list_get(p, 3.0), one)
+        select_event(nid, day_of(list_get(p, 2.0)))
+        modal_close()
+        status(pick(one, "Moved this occurrence (the series skips it)", "Moved the whole series"), C_GREEN)
+        return 0.0
+    }
+    if kind == "scope_del" {
+        bind p = st_get("pend_del", [])
+        os_cal_delete(list_get(p, 0.0), pick(one, list_get(p, 1.0), 0.0 - 1.0))
+        st_set("sel_kind", "")
+        modal_close()
+        status(pick(one, "Deleted this occurrence", "Deleted the whole series"), C_GREEN)
+        return 0.0
+    }
+    # save
+    if one {
+        if !ev_result(os_cal_put(ev_block(false, false, fv("ev_date")), st_get("ev_series", 0.0), st_get("ev_occ", 0.0))) { st_set("modal", "event") }
+    } else {
+        # the series keeps its own start, shifted by however far this occurrence moved
+        bind shift = parse_day(fv("ev_date")) - st_get("ev_occ", 0.0)
+        bind sd = date_text(st_get("ev_series_start", 0.0) + shift)
+        if !ev_result(os_cal_put(ev_block(true, true, sd), 0.0, 0.0 - 1.0)) { st_set("modal", "event") }
+    }
+    return 0.0
+}
+
+# ── a calendar: name + colour ────────────────────────────────────────────────
+fn cal_dialog_open(name) {
+    st_set("cal_old", name)
+    fset("cal_name", name)
+    st_set("cal_col", 0.0)
+    st_set("cal_err", "")
+    bind cl = cals()
+    bind i = 0.0
+    while i < len(cl) {
+        if list_get(list_get(cl, i), 0.0) == name { st_set("cal_col", list_get(list_get(cl, i), 1.0)) }
+        bind i = i + 1.0
+    }
+    if name == "" { st_set("cal_col", modf(len(cl), 7.0)) }
+    st_set("modal", "cal")
+    st_set("focus", "cal_name")
+}
+fn cal_dialog() {
+    bind b = dialog(460.0, 230.0, pick(st_get("cal_old", "") == "", "New calendar", "Calendar"), st_get("cal_col", 0.0))
+    bind x = list_get(b, 0.0) + zz(16.0)
+    bind y = list_get(b, 1.0) + zz(16.0)
+    bind w = list_get(b, 2.0) - zz(32.0)
+    bind fh = zz(28.0)
+    tmid(x, y, fh, 13.0, C_DIM, "Name")
+    ffield("cal_name", x + zz(70.0), y, w - zz(70.0), fh, "Work, Gym, Holidays ...")
+    bind y = y + fh + zz(12.0)
+    tmid(x, y, fh, 13.0, C_DIM, "Colour")
+    bind i = 0.0
+    while i < 7.0 {
+        bind cx = x + zz(70.0) + i * zz(36.0)
+        hatch(cx, y, zz(30.0), fh, col_hi(i), col_lo(i))
+        if st_get("cal_col", 0.0) == i { frame(cx - 2.0, y - 2.0, zz(30.0) + 4.0, fh + 4.0, C_WHITE) }
+        if click(cx, y, zz(30.0), fh) { st_set("cal_col", i) }
+        bind i = i + 1.0
+    }
+    bind y = y + fh + zz(12.0)
+    if st_get("cal_err", "") != "" { tfit(x, y, w, 12.0, C_RED, st_get("cal_err", "")) }
+    bind by = list_get(b, 1.0) + list_get(b, 3.0) - zz(44.0)
+    bind bh = zz(30.0)
+    if btn(x, by, btnw("Save"), bh, "Save", "blue") || st_get("tf_enter", "") == "cal_name" {
+        bind hidden = false
+        bind cl = cals()
+        bind k = 0.0
+        while k < len(cl) {
+            if list_get(list_get(cl, k), 0.0) == st_get("cal_old", "") { bind hidden = list_get(list_get(cl, k), 2.0) }
+            bind k = k + 1.0
+        }
+        bind err = os_cal_cal_set(str_trim(fv("cal_name")), st_get("cal_col", 0.0), hidden, st_get("cal_old", ""))
+        if err == "" { modal_close() } else { st_set("cal_err", err) }
+    }
+    st_set("tf_enter", "")
+    if btn(x + btnw("Save") + zz(8.0), by, btnw("Cancel"), bh, "Cancel", "plain") { modal_close() }
+    if st_get("cal_old", "") != "" {
+        if btn(x + w - btnw("Delete"), by, btnw("Delete"), bh, "Delete", "red") {
+            bind err = os_cal_cal_del(st_get("cal_old", ""))
+            if err == "" { modal_close() } else { st_set("cal_err", err) }
+        }
+    }
+    return 0.0
+}
+
+# ── the keyring: secrets, SSH keys, pinned hosts ─────────────────────────────
+fn keyring_open() {
+    st_set("modal", "keyring")
+    st_set("kr_v", 0.0 - 1.0)
+    st_set("kr_msg", "")
+    st_set("kr_kind", "password")
+    fset("kr_name", "")
+    fset("kr_val_pw", "")
+    fset("kr_keyname", "")
+    if fv("kr_target") == "" { fset("kr_target", "user@10.0.2.2:22") }
+}
+fn kr_refresh() {
+    st_set("kr_list", os_secret_list())
+    st_set("kr_hosts", os_secret_hosts())
+    st_set("kr_v", 1.0)
+}
+fn keyring_dialog() {
+    if st_get("kr_v", 0.0 - 1.0) < 0.0 { kr_refresh() }
+    bind b = dialog(860.0, 690.0, "Keyring -- secrets for automations (sealed by your sign-in, never in a file)", 5.0)
+    bind x = list_get(b, 0.0) + zz(16.0)
+    bind y = list_get(b, 1.0) + zz(12.0)
+    bind w = list_get(b, 2.0) - zz(32.0)
+    bind fh = zz(28.0)
+    bind kl = st_get("kr_list", [])
+    if len(kl) > 0.5 && list_get(list_get(kl, 0.0), 0.0) == "!" {
+        tx(x, y, 14.0, C_WARN, "The keyring is locked.")
+        tx(x, y + zz(24.0), 13.0, C_DIM, list_get(list_get(kl, 0.0), 1.0))
+        if btn(x, y + zz(60.0), btnw("Close"), fh, "Close", "plain") { modal_close() }
+        return 0.0
+    }
+    tx(x, y, 13.0, C_DIM, "A .lcron file names a secret:  key: keyring(\"nas\")   password: keyring(\"router\")")
+    bind y = y + zz(24.0)
+    # the list
+    bind rh = zz(30.0)
+    bind i = 0.0
+    while i < len(kl) && i < 8.0 {
+        bind s = list_get(kl, i)
+        bind nm = list_get(s, 0.0)
+        bind kind = list_get(s, 1.0)
+        fillr(x, y, w, rh, pick(modf(i, 2.0) > 0.5, 788495.0, C_POPUP))
+        icon("key", x + zz(12.0), y + rh * 0.5, zz(12.0), pick(kind == "ssh-key", C_GREEN, C_YEL_TX))
+        if st_get("kr_ren", "") == nm {
+            ffield("kr_newname", x + zz(28.0), y + zz(2.0), zz(170.0), rh - zz(4.0), "new name")
+            if btn(x + zz(204.0), y + zz(2.0), btnw("OK"), rh - zz(4.0), "OK", "blue") || st_get("tf_enter", "") == "kr_newname" {
+                bind err = os_secret_rename(nm, fv("kr_newname"))
+                st_set("kr_msg", pick(err == "", "Renamed -- update the .lcron files that name it", err))
+                st_set("kr_ren", "")
+                kr_refresh()
+            }
+        } else {
+            tmid(x + zz(28.0), y, rh, 13.0, C_STRONG, nm)
+        }
+        tmid(x + zz(250.0), y, rh, 12.0, C_DIM, kind)
+        bind rx = x + w - zz(4.0)
+        bind del_lab = pick(st_get("kr_del", "") == nm, "Really delete?", "Delete")
+        if btn(rx - btnw(del_lab), y + zz(3.0), btnw(del_lab), rh - zz(6.0), del_lab, pick(st_get("kr_del", "") == nm, "red", "plain")) {
+            if st_get("kr_del", "") == nm {
+                bind err = os_secret_delete(nm)
+                st_set("kr_msg", pick(err == "", "Deleted " + nm, err))
+                st_set("kr_del", "")
+                kr_refresh()
+            } else { st_set("kr_del", nm) }
+        }
+        bind rx = rx - btnw(del_lab) - zz(6.0)
+        if btn(rx - btnw("Rename"), y + zz(3.0), btnw("Rename"), rh - zz(6.0), "Rename", "plain") {
+            st_set("kr_ren", nm)
+            fset("kr_newname", nm)
+            st_set("focus", "kr_newname")
+        }
+        bind rx = rx - btnw("Rename") - zz(6.0)
+        if kind == "ssh-key" {
+            bind pub = list_get(s, 2.0)
+            if btn(rx - btnw("Copy public key"), y + zz(3.0), btnw("Copy public key"), rh - zz(6.0), "Copy public key", "green") {
+                clipboard_set(pub)
+                st_set("kr_msg", "Copied. Add it to ~/.ssh/authorized_keys on the server.")
+                st_set("kr_pub", pub)
+            }
+            bind rx = rx - btnw("Copy public key") - zz(6.0)
+            tfit(x + zz(330.0), y + (rh - 10.0 * kk() * 1.25) * 0.5, rx - x - zz(336.0), 10.0, C_DIM2, pub)
+        }
+        bind y = y + rh
+        bind i = i + 1.0
+    }
+    if len(kl) < 0.5 {
+        tx(x, y + zz(4.0), 13.0, C_DIM2, "No secrets yet.")
+        bind y = y + rh
+    }
+    bind y = y + zz(10.0)
+    hline(x, y, w, C_LINE)
+    bind y = y + zz(10.0)
+    # add a password / token
+    tmid(x, y, fh, 13.0, C_TEXT, "Add")
+    bind ax = x + zz(40.0)
+    if chip(ax, y, "password", st_get("kr_kind", "password") == "password") { st_set("kr_kind", "password") }
+    bind ax = ax + btnw("password")
+    if chip(ax, y, "token", st_get("kr_kind", "password") == "token") { st_set("kr_kind", "token") }
+    bind ax = ax + btnw("token") + zz(8.0)
+    ffield("kr_name", ax, y, zz(150.0), fh, "name, e.g. nas")
+    ffield("kr_val_pw", ax + zz(158.0), y, zz(200.0), fh, "the secret (hidden)")
+    if btn(ax + zz(366.0), y, btnw("Add"), fh, "Add", "blue") || st_get("tf_enter", "") == "kr_val_pw" {
+        bind err = os_secret_add(str_trim(fv("kr_name")), st_get("kr_kind", "password"), fv("kr_val_pw"))
+        fset("kr_val_pw", "")
+        st_set("kr_msg", pick(err == "", "Added " + fv("kr_name") + " (sealed in your keyring)", err))
+        kr_refresh()
+    }
+    bind y = y + fh + zz(10.0)
+    # make an SSH key
+    tmid(x, y, fh, 13.0, C_TEXT, "SSH key")
+    ffield("kr_keyname", x + zz(70.0), y, zz(150.0), fh, "name, e.g. nas")
+    if btn(x + zz(228.0), y, btnw("Generate Ed25519 key"), fh, "Generate Ed25519 key", "green") {
+        bind r = os_secret_genkey(str_trim(fv("kr_keyname")))
+        if str_starts_with(r, "ok:") {
+            bind pub = str_slice(r, 3.0, str_len(r) - 3.0)
+            clipboard_set(pub)
+            st_set("kr_pub", pub)
+            st_set("kr_msg", "Made " + fv("kr_keyname") + ". Its public key is on the clipboard: add it to ~/.ssh/authorized_keys on the server. The private key never leaves the keyring.")
+        } else {
+            st_set("kr_msg", str_replace(r, "err:", ""))
+        }
+        kr_refresh()
+    }
+    bind y = y + fh + zz(6.0)
+    if st_get("kr_pub", "") != "" {
+        fillr(x, y, w, zz(24.0), C_CODE_BG)
+        tfit(x + zz(8.0), y + zz(4.0), w - zz(16.0), 11.0, C_OK_TX, st_get("kr_pub", ""))
+        bind y = y + zz(30.0)
+    }
+    hline(x, y, w, C_LINE)
+    bind y = y + zz(10.0)
+    # hosts
+    tx(x, y, 13.0, C_TEXT, "SSH hosts (pinned on first use, after you confirm the fingerprint)")
+    bind y = y + zz(22.0)
+    bind hl = st_get("kr_hosts", [])
+    bind i = 0.0
+    while i < len(hl) && i < 6.0 {
+        bind hrec = list_get(hl, i)
+        bind pinned = list_get(hrec, 2.0)
+        if !pinned { fillr(x, y, w, rh, C_YEL_BG) }
+        tmid(x + zz(8.0), y, rh, 13.0, pick(pinned, C_STRONG, C_YEL_TX), list_get(hrec, 0.0))
+        tfit(x + zz(200.0), y + (rh - 11.0 * kk() * 1.25) * 0.5, w - zz(420.0), 11.0, C_DIM3, list_get(hrec, 1.0))
+        bind rx = x + w - zz(4.0)
+        if pinned {
+            if btn(rx - btnw("Forget"), y + zz(3.0), btnw("Forget"), rh - zz(6.0), "Forget", "plain") {
+                os_secret_forget(list_get(hrec, 0.0))
+                st_set("kr_msg", "Forgot " + list_get(hrec, 0.0) + ": the next connection asks again")
+                kr_refresh()
+            }
+        } else {
+            if btn(rx - btnw("Reject"), y + zz(3.0), btnw("Reject"), rh - zz(6.0), "Reject", "plain") {
+                os_secret_reject(list_get(hrec, 0.0))
+                kr_refresh()
+            }
+            bind rx = rx - btnw("Reject") - zz(6.0)
+            if btn(rx - btnw("Trust this key"), y + zz(3.0), btnw("Trust this key"), rh - zz(6.0), "Trust this key", "yellow") {
+                bind err = os_secret_trust(list_get(hrec, 0.0), list_get(hrec, 1.0))
+                st_set("kr_msg", pick(err == "", "Pinned " + list_get(hrec, 0.0) + ". A different key later fails loudly.", err))
+                kr_refresh()
+            }
+        }
+        bind y = y + rh
+        bind i = i + 1.0
+    }
+    if len(hl) < 0.5 {
+        tx(x, y, 12.0, C_DIM2, "None yet: the first connection to a server shows its fingerprint here for you to confirm.")
+        bind y = y + zz(22.0)
+    }
+    bind y = y + zz(8.0)
+    # test a sign-in
+    tmid(x, y, fh, 13.0, C_TEXT, "Test")
+    ffield("kr_target", x + zz(46.0), y, zz(220.0), fh, "user@host:port")
+    ffield("kr_testkey", x + zz(272.0), y, zz(130.0), fh, "keyring name")
+    if btn(x + zz(410.0), y, btnw("Test sign-in"), fh, "Test sign-in", "plain") {
+        bind err = os_sched_ssh_test(fv("kr_target"), str_trim(fv("kr_testkey")))
+        if err != "" { st_set("kr_msg", err) }
+        st_set("kr_testing", 1.0)
+    }
+    bind y = y + fh + zz(6.0)
+    if st_get("kr_testing", 0.0) > 0.5 {
+        bind r = os_sched_test_result()
+        if r == "" { tx(x, y, 12.0, C_DIM, "connecting...") } else {
+            tfit(x, y, w, 12.0, pick(str_starts_with(r, "ok:"), C_GREEN, C_RED), str_slice(r, 3.0, str_len(r) - 3.0))
+            if !str_starts_with(r, "ok:") { kr_refresh() }
+        }
+    }
+    bind by = list_get(b, 1.0) + list_get(b, 3.0) - zz(42.0)
+    if st_get("kr_msg", "") != "" { tfit(x, by - zz(24.0), w, 12.0, C_YEL_TX, st_get("kr_msg", "")) }
+    st_set("tf_enter", "")
+    if btn(x + w - btnw("Close"), by, btnw("Close"), zz(30.0), "Close", "plain") { modal_close() }
+    return 0.0
+}
+
+# ── examples ─────────────────────────────────────────────────────────────────
+fn open_example(name) {
+    bind src = read_file("examples/" + name)
+    if src == "" {
+        status("The example " + name + " is not in this image", C_RED)
+        return 0.0
+    }
+    bind dir = os_sched_dir()
+    fs_mkdir(fs_parent(dir))
+    fs_mkdir(dir)
+    bind dest = fs_join(dir, name)
+    if file_exists(dest) { bind dest = fs_unique_path(dest) }
+    write_file(dest, src)
+    st_set("jobs_t", 0.0 - 99.0)
+    modal_close()
+    open_job(dest)
+    status("Copied the example to " + fs_basename(dest) + " -- edit it, then Save and arm", C_GREEN)
+    return 0.0
+}
+fn open_sample_calendar() {
+    bind src = read_file("examples/events.lcal")
+    bind dest = os_cal_path()
+    bind cur = read_file(dest)
+    if str_find(cur, "event ") >= 0.0 || str_find(cur, "task ") >= 0.0 {
+        bind dest = fs_join(fs_parent(dest), "events-sample.lcal")
+        write_file(dest, src)
+        modal_close()
+        open_text_file(dest)
+        status("Your events.lcal has events: the sample is in events-sample.lcal (copy what you like)", C_YEL_TX)
+        return 0.0
+    }
+    fs_mkdir(fs_parent(dest))
+    write_file(dest, src)
+    bind err = os_cal_load()
+    modal_close()
+    st_set("editor", "cal")
+    status(pick(err == "", "Loaded the sample calendar into events.lcal", err), pick(err == "", C_GREEN, C_RED))
+    return 0.0
+}
+fn examples_dialog() {
+    bind b = dialog(560.0, 470.0, "Open example... (a copy goes to Projects/LingCal/automations/)", 2.0)
+    bind x = list_get(b, 0.0) + zz(16.0)
+    bind y = list_get(b, 1.0) + zz(12.0)
+    bind w = list_get(b, 2.0) - zz(32.0)
+    bind rh = zz(32.0)
+    bind desc = ["every 2h: screenshot, SFTP it to the NAS, delete the copy", "a reminder toast every weekday morning", "zip-free backup: copy Projects over SFTP each night", "record the screen for a minute at a set time", "open LingStationX when you sign in", "Sundays: clear Downloads/*.tmp and old screenshots", "hourly: the hitch report onto a USB stick", "every 50 min while working: stand up, drink water"]
+    bind i = 0.0
+    while i < len(EXAMPLES) {
+        bind nm = list_get(EXAMPLES, i)
+        if hot(x, y, w, rh) { fillr(x, y, w, rh, C_BTN) }
+        icon("file", x + zz(10.0), y + rh * 0.5, zz(13.0), 10721834.0)
+        tx(x + zz(26.0), y + zz(2.0), 13.0, C_STRONG, nm)
+        tfit(x + zz(26.0), y + zz(17.0), w - zz(30.0), 11.0, C_DIM, list_get(desc, i))
+        if click(x, y, w, rh) { open_example(nm) }
+        bind y = y + rh + zz(2.0)
+        bind i = i + 1.0
+    }
+    bind y = y + zz(6.0)
+    if hot(x, y, w, rh) { fillr(x, y, w, rh, C_BTN) }
+    icon("file", x + zz(10.0), y + rh * 0.5, zz(13.0), C_MARK)
+    tx(x + zz(26.0), y + zz(2.0), 13.0, C_STRONG, "events.lcal")
+    tx(x + zz(26.0), y + zz(17.0), 11.0, C_DIM, "a sample calendar: repeating events, an all-day birthday, a task, reminders")
+    if click(x, y, w, rh) { open_sample_calendar() }
+    bind by = list_get(b, 1.0) + list_get(b, 3.0) - zz(42.0)
+    if btn(x + w - btnw("Close"), by, btnw("Close"), zz(30.0), "Close", "plain") { modal_close() }
+    return 0.0
+}
+
+# ── the dry run, the language reference ──────────────────────────────────────
+fn text_dialog(title, lines, accent) {
+    bind b = dialog(780.0, 600.0, title, accent)
+    bind x = list_get(b, 0.0) + zz(16.0)
+    bind y = list_get(b, 1.0) + zz(12.0)
+    bind w = list_get(b, 2.0) - zz(32.0)
+    bind h = list_get(b, 3.0) - zz(64.0)
+    fillr(x, y, w, h, C_CODE_BG)
+    bind sc = max(0.0, st_get("td_scroll", 0.0) - wheel_in(x, y, w, h) * 3.0)
+    st_set("td_scroll", sc)
+    bind k = floor(sc)
+    bind ly = y + zz(8.0)
+    px_clip(x, y, w, h)
+    while k < len(lines) && ly < y + h - zz(10.0) {
+        bind l = list_get(lines, k)
+        bind col = C_TEXT
+        if str_starts_with(str_trim(l), "#") { bind col = C_COMMENT }
+        if str_find(l, "MISSING") >= 0.0 || str_find(l, "line ") == 2.0 || str_starts_with(l, "Not runnable") { bind col = C_RED }
+        if str_starts_with(l, "next:") || str_starts_with(l, "cron:") { bind col = C_YEL_TX }
+        tx(x + zz(10.0), ly, 12.5, col, l)
+        bind ly = ly + zz(19.0)
+        bind k = k + 1.0
+    }
+    px_unclip()
+    bind by = list_get(b, 1.0) + list_get(b, 3.0) - zz(42.0)
+    if btn(x + w - btnw("Close"), by, btnw("Close"), zz(30.0), "Close", "plain") {
+        st_set("td_scroll", 0.0)
+        modal_close()
+    }
+    return 0.0
+}
+bind HELP = ["# .lcron -- one job per file, in Projects/LingCal/automations/", "job \"Name\"                      the job's name (one per file)", "", "# the timer (one of these)", "every 30m | 2h | 1d  [between 08:00 and 22:00]  [on mon-fri]", "daily at 09:00  [on weekdays]      weekdays at 18:30     weekends at 10:00", "weekly on sun at 03:00             monthly on day 1 at 09:00", "cron \"m h dom mon dow\"           e.g. cron \"0 8-22/2 * * *\"", "once at 2026-11-20 14:00", "", "# when else", "at_boot  yes        also run at boot (jobs needing your keyring: at sign-in)", "at_login yes        run when you sign in", "missed   skip | catchup   PC was off at the time: skip it, or run once", "limit 6 per hour    the rate limit (never more often than once a minute)", "enabled  no         keep it armed but paused", "", "# the steps, in order", "step shot = screenshot(screen: \"all\")              -> .path .name .size", "step rec  = screenrec(secs: 30)", "step up   = sftp.put(shot, \"me@nas:/shots/{date}/\", key: keyring(\"nas\"), retries: 3)", "step out  = ssh.run(\"me@nas\", \"df -h\", password: keyring(\"nas-pw\"))  -> .out .code", "step hw   = shell(\"hwinfo\")        LingOS commands: hwinfo hitches report df ls ...", "step app  = app.open(\"LingStationX\")", "step n    = notify(\"text {date}\", sound: \"soft\")     remind(\"text\") has Snooze", "step s    = play(\"chime\")          chime, soft, alarm", "step c    = copy(\"Documents/a.txt\", \"/media/usb0/\")    move(...)  delete(\"Downloads/*.tmp\")", "step w    = write(hw.out, \"/media/usb0/hw-{date}.txt\")", "step g    = http.get(\"https://example.com/\", save: \"Downloads/page.html\")", "step p    = wait(30s)", "", "# if / else: a step can depend on an earlier one", "step ok   = notify(\"done\")          when up.ok", "step oops = notify(\"{error}\")       when up.failed       (unless ... = when not ...)", "on_fail  notify(\"failed: {error}\", sound: \"alarm\")", "on_ok    log(\"saved {shot.name} ({shot.size})\")", "", "# texts: {date} {time} {datetime} {user} {job} {error} {step.path} {step.out} ...", "# paths: relative = your home; /media/usb0/... = a USB stick", "", "# secrets: NEVER in the file. Keyring: key: keyring(\"nas\") / password: keyring(\"x\")", "# a password, token or private key written in a .lcron is refused and never saved.", "# a job using a secret (or the screen, sound, apps, SSH) runs only while you are", "# signed in with the keyring open; before that it waits (missed catchup: once)."]
+
+# ── the command palette (Ctrl+K) ─────────────────────────────────────────────
+fn palette_open() {
+    st_set("modal", "palette")
+    fset("pal", "")
+    st_set("pal_sel", 0.0)
+    st_set("focus", "pal")
+}
+fn pal_commands() {
+    return ["New event|ev.new", "New task|task.new", "New all-day event|allday.new", "New automation|job.new", "Go to today|today", "Day view|v.day", "Week view|v.week", "Month view|v.month", "Year view|v.year", "Agenda|v.agenda", "Automations|v.auto", "Run log|v.log", "Commands|v.cmds", "Keyring and SSH keys|keyring", "Open example...|ex.open", "Toggle the sidebar|t.sidebar", "Toggle the inspector|t.inspector", "Reminder in 10 minutes|remind10", "Clear the search filter|search.clear", "The .lcron reference|help.lcron"]
+}
+fn palette_dialog() {
+    bind ww = get_width()
+    bind w = min(zz(640.0), ww - zz(40.0))
+    bind x = floor((ww - w) * 0.5)
+    bind y = TOP_Y + zz(70.0)
+    px_rect(0.0, 0.0, ww, get_height(), 0.0, 0.45)
+    bind q = str_trim(fv("pal"))
+    bind ql = str_lower(q)
+    # the rows: a "remind me" sentence, commands, then matching events
+    bind rows = []
+    if str_starts_with(ql, "remind me") || str_starts_with(ql, "remind ") {
+        bind rows = list_push(rows, "Create: " + q + "|remindme")
+    }
+    bind cm = pal_commands()
+    bind i = 0.0
+    while i < len(cm) {
+        bind lab = list_get(str_split(list_get(cm, i), "|"), 0.0)
+        if ql == "" || str_find(str_lower(lab), ql) >= 0.0 { bind rows = list_push(rows, list_get(cm, i)) }
+        bind i = i + 1.0
+    }
+    if ql != "" {
+        if st_get("pal_q", "-") != ql {
+            st_set("pal_found", os_cal_search(ql))
+            st_set("pal_q", ql)
+        }
+        bind fd = st_get("pal_found", [])
+        bind i = 0.0
+        while i < len(fd) && i < 8.0 {
+            bind e = list_get(fd, i)
+            bind when = pick(list_get(e, 1.0) >= 0.0, os_cal_fmt(list_get(e, 1.0), "rel"), "past")
+            bind rows = list_push(rows, list_get(e, 2.0) + "  ·  " + when + "|ev:" + num_str(list_get(e, 0.0)) + ":" + num_str(list_get(e, 1.0)))
+            bind i = i + 1.0
+        }
+        bind rows = list_push(rows, "Filter the calendar: \"" + q + "\"|search.set")
+    }
+    bind rh = zz(28.0)
+    bind n = min(len(rows), 12.0)
+    bind h = zz(52.0) + n * rh + zz(30.0)
+    px_rect(x + zz(4.0), y + zz(6.0), w, h, 0.0, 0.5)
+    fillr(x, y, w, h, C_POPUP)
+    frame(x, y, w, h, C_BTN_BD)
+    hline(x, y, w, C_BLUE)
+    icon("search", x + zz(20.0), y + zz(26.0), zz(13.0), C_DIM)
+    ffield("pal", x + zz(36.0), y + zz(12.0), w - zz(48.0), zz(28.0), "Type a command, an event, or: remind me at 6pm call mom")
+    st_set("focus", "pal")
+    bind cur = clampf(st_get("pal_sel", 0.0), 0.0, max(0.0, n - 1.0))
+    if key_pressed("down") { bind cur = min(n - 1.0, cur + 1.0) }
+    if key_pressed("up") { bind cur = max(0.0, cur - 1.0) }
+    bind ly = y + zz(50.0)
+    bind run = ""
+    bind i = 0.0
+    while i < n {
+        bind p = str_split(list_get(rows, i), "|")
+        bind ry = ly + i * rh
+        if hot(x + 4.0, ry, w - 8.0, rh) && (mx() != st_get("pal_mx", 0.0) || my() != st_get("pal_my", 0.0)) { bind cur = i }
+        if i == cur {
+            px_rect(x + zz(6.0), ry + 1.0, w - zz(12.0), rh - 2.0, C_BLUE, 0.22)
+            fillr(x + zz(6.0), ry + zz(4.0), zz(3.0), rh - zz(8.0), C_BLUE)
+        }
+        tmid(x + zz(20.0), ry, rh, 13.0, pick(i == cur, C_STRONG, C_TEXT), list_get(p, 0.0))
+        if click(x + 4.0, ry, w - 8.0, rh) { bind run = list_get(p, 1.0) }
+        bind i = i + 1.0
+    }
+    st_set("pal_mx", mx())
+    st_set("pal_my", my())
+    st_set("pal_sel", cur)
+    tx(x + zz(14.0), y + h - zz(22.0), 11.0, C_DIM, "Up / Down choose    Enter run    Esc close")
+    if st_get("tf_enter", "") == "pal" && n > 0.5 { bind run = list_get(str_split(list_get(rows, cur), "|"), 1.0) }
+    st_set("tf_enter", "")
+    if pressed() && !inside(x, y, w, h) { modal_close() }
+    if run != "" {
+        modal_close()
+        if run == "remindme" { remind_me(q) } else if run == "search.set" {
+            st_set("search_q", q)
+            st_set("editor", "cal")
+            status("Showing only events matching \"" + q + "\" (Ctrl+K > Clear the search filter)", C_YEL_TX)
+        } else if str_starts_with(run, "ev:") {
+            bind p = str_split(run, ":")
+            bind lm = to_number(list_get(p, 2.0))
+            if lm >= 0.0 { st_set("anchor", day_of(lm)) }
+            select_event(to_number(list_get(p, 1.0)), day_of(lm))
+            st_set("editor", "cal")
+        } else { do_action(run) }
+    }
+    return 0.0
+}
+
+# "remind me at 6pm call mom" / "remind me in 10 min stretch" / "remind me tomorrow at 9:00 dentist"
+fn remind_me(q) {
+    bind words = str_split(str_trim(q), " ")
+    bind i = 1.0
+    if len(words) > 1.5 && str_lower(list_get(words, 1.0)) == "me" { bind i = 2.0 }
+    bind day = today()
+    bind at = now_lm() - today() * 1440.0 + 10.0
+    bind timed = false
+    if i < len(words) && str_lower(list_get(words, i)) == "tomorrow" {
+        bind day = today() + 1.0
+        bind at = 540.0
+        bind i = i + 1.0
+    }
+    if i + 1.0 < len(words) && str_lower(list_get(words, i)) == "in" {
+        bind n = to_number(list_get(words, i + 1.0))
+        bind unit = pick(i + 2.0 < len(words), str_lower(list_get(words, i + 2.0)), "min")
+        bind mins = pick(str_starts_with(unit, "h"), n * 60.0, n)
+        bind at = now_lm() + max(1.0, mins) - today() * 1440.0
+        bind i = i + pick(i + 2.0 < len(words) && (str_starts_with(unit, "m") || str_starts_with(unit, "h")), 3.0, 2.0)
+        bind timed = true
+    }
+    bind tok = ""
+    if i + 1.0 < len(words) && str_lower(list_get(words, i)) == "at" {
+        bind tok = list_get(words, i + 1.0)
+        bind i = i + 2.0
+    }
+    bind title = ""
+    if i < len(words) && str_lower(list_get(words, i)) == "to" { bind i = i + 1.0 }
+    while i < len(words) {
+        bind title = pick(title == "", list_get(words, i), title + " " + list_get(words, i))
+        bind i = i + 1.0
+    }
+    if title == "" { bind title = "Reminder" }
+    bind start_s = pick(tok == "", hm(at), tok)
+    bind d = day + pick(at >= 1440.0 && tok == "", 1.0, 0.0)
+    bind b = "event " + quote(title) + "\n    calendar " + quote(pick(len(cals()) > 0.5, list_get(list_get(cals(), 0.0), 0.0), "Personal")) + "\n    start " + date_text(d) + " " + start_s + "\n    duration 15m\n    remind now sound\n"
+    bind r = os_cal_put(b, 0.0, 0.0 - 1.0)
+    if !str_starts_with(r, "ok:") {
+        status("Could not make that reminder: " + str_replace(r, "err:", ""), C_RED)
+        return 0.0
+    }
+    bind id = to_number(str_slice(r, 3.0, str_len(r) - 3.0))
+    # a time already past today means tomorrow
+    bind ev = os_cal_event(id)
+    if !timed && list_get(ev, 3.0) * 1440.0 + list_get(ev, 4.0) < now_lm() {
+        os_cal_move(id, list_get(ev, 3.0), (list_get(ev, 3.0) + 1.0) * 1440.0 + list_get(ev, 4.0), 15.0, false)
+        bind ev = os_cal_event(id)
+    }
+    select_event(id, list_get(ev, 3.0))
+    status("Reminder set: " + title + ", " + os_cal_fmt(list_get(ev, 3.0) * 1440.0 + list_get(ev, 4.0), "rel") + " (a toast + sound, LingCal open or not)", C_GREEN)
+    return 0.0
+}
+
+# ── actions ──────────────────────────────────────────────────────────────────
+fn do_action(act) {
+    if act == "ev.new" { new_event(st_get("anchor", today()), 0.0 - 1.0, 60.0, false) }
+    if act == "task.new" { new_event(st_get("anchor", today()), 0.0 - 1.0, 0.0, true) }
+    if act == "allday.new" {
+        new_event(st_get("anchor", today()), 0.0 - 1.0, 60.0, false)
+        st_set("ev_allday", 1.0)
+    }
+    if act == "job.new" { new_job() }
+    if act == "ex.open" { st_set("modal", "examples") }
+    if act == "reload" {
+        st_set("jobs_t", 0.0 - 99.0)
+        bind err = os_cal_load()
+        status(pick(err == "", "Reloaded events.lcal", err), pick(err == "", C_GREEN, C_RED))
+    }
+    if act == "quit" { close_window() }
+    if act == "ev.edit" && st_get("sel_kind", "") == "event" { edit_event(st_get("sel_id", 0.0), st_get("sel_day", today())) }
+    if act == "ev.dup" { duplicate_selected() }
+    if act == "ev.del" { delete_selected() }
+    if act == "palette" { palette_open() }
+    if act == "remind10" { remind_me("remind me in 10 min") }
+    if str_starts_with(act, "v.") {
+        bind v = str_slice(act, 2.0, str_len(act) - 2.0)
+        if v == "day" || v == "week" || v == "month" || v == "year" {
+            st_set("cview", v)
+            st_set("editor", "cal")
+        } else {
+            st_set("editor", v)
+        }
+    }
+    if act == "t.sidebar" { st_set("sidebar", 1.0 - st_get("sidebar", 1.0)) }
+    if act == "t.inspector" { st_set("inspector", 1.0 - st_get("inspector", 1.0)) }
+    if act == "k.up" { set_zoom(st_get("zoom", 1.1) + 0.1) }
+    if act == "k.down" { set_zoom(st_get("zoom", 1.1) - 0.1) }
+    if act == "today" { go_today() }
+    if act == "keyring" { keyring_open() }
+    if act == "job.arm" { save_and_arm() }
+    if act == "job.run" { run_job(st_get("ed_path", ""), "") }
+    if act == "job.dry" {
+        st_set("dry", os_sched_dry(ed_text()))
+        st_set("modal", "dry")
+    }
+    if act == "help.lcron" { st_set("modal", "help") }
+    if act == "search.clear" { st_set("search_q", "") }
+    return 0.0
+}
+
+fn duplicate_selected() {
+    if st_get("sel_kind", "") != "event" { return 0.0 }
+    bind blk = os_cal_block(st_get("sel_id", 0.0))
+    if blk == "" { return 0.0 }
+    # drop the id line: a new one is given
+    bind lines = str_split(blk, "\n")
+    bind out = ""
+    bind i = 0.0
+    while i < len(lines) {
+        if !str_starts_with(str_trim(list_get(lines, i)), "id ") && !str_starts_with(str_trim(list_get(lines, i)), "of ") { bind out = out + list_get(lines, i) + "\n" }
+        bind i = i + 1.0
+    }
+    bind r = os_cal_put(out, 0.0, 0.0 - 1.0)
+    if str_starts_with(r, "ok:") {
+        select_event(to_number(str_slice(r, 3.0, str_len(r) - 3.0)), st_get("sel_day", today()))
+        status("Duplicated", C_GREEN)
+    } else { status(r, C_RED) }
+    return 0.0
+}
+fn delete_selected() {
+    if st_get("sel_kind", "") != "event" { return 0.0 }
+    bind r = sel_event_rec()
+    if len(r) > 0.5 && list_get(r, 7.0) != "" {
+        st_set("pend_del", [st_get("sel_id", 0.0), st_get("sel_day", 0.0)])
+        st_set("modal", "scope_del")
+        return 0.0
+    }
+    os_cal_delete(st_get("sel_id", 0.0), 0.0 - 1.0)
+    st_set("sel_kind", "")
+    status("Deleted", C_GREEN)
+    return 0.0
+}
+fn test_reminder() {
+    if os_cal_test_remind(st_get("sel_id", 0.0), st_get("sel_day", today()) * 1440.0 + list_get(sel_event_rec(), 4.0)) {
+        status("A test reminder is on the desktop (top right)", C_GREEN)
+    } else { status("Sign in first: reminders belong to your keyring session", C_RED) }
+}
+fn disarm_selected() {
+    bind err = os_sched_arm(st_get("sel_job", ""), false)
+    st_set("jobs_t", 0.0 - 99.0)
+    status(pick(err == "", "Disarmed " + fs_basename(st_get("sel_job", "")) + " (the file stays)", err), pick(err == "", C_GREEN, C_RED))
+}
+
+fn new_job() {
+    bind dir = os_sched_dir()
+    fs_mkdir(fs_parent(dir))
+    fs_mkdir(dir)
+    bind dest = fs_unique_path(fs_join(dir, "my-automation.lcron"))
+    bind t = "# A new automation. Click ACTIONS on the right to add steps,\n# then Save and arm. Secrets: keyring(\"name\") only.\n\njob \"My automation\"\n    every 1h between 09:00 and 18:00 on weekdays\n    missed   skip\n\nstep note = notify(\"Hello from LingScheduler at {time}\", sound: \"soft\")\n"
+    write_file(dest, t)
+    st_set("jobs_t", 0.0 - 99.0)
+    open_job(dest)
+    st_set("focus", "editor")
+    st_set("typed", "")
+    status("New automation " + fs_basename(dest) + ": edit, then Save and arm", C_GREEN)
+}
+
+fn open_job(path) {
+    if path == "" { return 0.0 }
+    st_set("ed_path", path)
+    ed_load_text(read_file(path))
+    st_set("editor", "auto")
+    st_set("ed_mode", "script")
+    select_job(path)
+    return 0.0
+}
+fn open_text_file(path) {
+    st_set("ed_path", path)
+    ed_load_text(read_file(path))
+    st_set("editor", "auto")
+    st_set("ed_mode", "script")
+    return 0.0
+}
+
+fn save_and_arm() {
+    bind path = st_get("ed_path", "")
+    if path == "" { return 0.0 }
+    if ed_is_lcal() {
+        write_file(path, ed_text())
+        st_set("ed_dirty", 0.0)
+        bind err = os_cal_load()
+        status(pick(err == "", "Saved " + fs_basename(path), "Saved, but: " + err), pick(err == "", C_GREEN, C_WARN))
+        return 0.0
+    }
+    bind err = os_sched_save(path, ed_text())
+    if err != "" {
+        status(err, C_RED)
+        return 0.0
+    }
+    st_set("ed_dirty", 0.0)
+    bind errs = ed_check()
+    if len(errs) > 0.5 {
+        status("Saved, but NOT armed: fix the problems first", C_WARN)
+        return 0.0
+    }
+    st_set("jobs_t", 0.0 - 99.0)
+    bind e2 = os_sched_arm(path, true)
+    if e2 == "" {
+        status("Saved and armed: LingScheduler runs it on its timer, with LingCal closed too", C_GREEN)
+        select_job(path)
+    } else { status(e2, C_RED) }
+    return 0.0
+}
+
+fn run_job(path, text) {
+    if path == "" { return 0.0 }
+    bind err = os_sched_run(path, text)
+    status(pick(err == "", "Running " + fs_basename(path) + " in the background -- see the run history", err), pick(err == "", C_GREEN, C_RED))
+    return 0.0
+}
+
+# ── keyboard ─────────────────────────────────────────────────────────────────
+fn shortcuts() {
+    bind typing = st_get("focus", "") != ""
+    if key_down("ctrl") && key_pressed("k") {
+        palette_open()
+        return 0.0
+    }
+    if key_down("ctrl") && (key_pressed("equal") || key_pressed("=")) { set_zoom(st_get("zoom", 1.1) + 0.1) }
+    if key_down("ctrl") && (key_pressed("minus") || key_pressed("-")) { set_zoom(st_get("zoom", 1.1) - 0.1) }
+    if key_down("ctrl") && key_pressed("d") { duplicate_selected() }
+    if typing || key_down("ctrl") { return 0.0 }
+    if key_pressed("n") { do_action("ev.new") }
+    if key_pressed("j") { new_job() }
+    if key_pressed("t") { go_today() }
+    if key_pressed("d") { do_action("v.day") }
+    if key_pressed("w") { do_action("v.week") }
+    if key_pressed("m") { do_action("v.month") }
+    if key_pressed("y") { do_action("v.year") }
+    if key_pressed("a") { do_action("v.agenda") }
+    if st_get("editor", "cal") == "cal" || st_get("editor", "cal") == "agenda" {
+        if key_pressed("left") || key_pressed("pageup") { step_period(0.0 - 1.0) }
+        if key_pressed("right") || key_pressed("pagedown") { step_period(1.0) }
+        if key_pressed("enter") && st_get("sel_kind", "") == "event" { do_action("ev.edit") }
+        if key_pressed("delete") && st_get("sel_kind", "") == "event" { delete_selected() }
+    }
+    return 0.0
+}
+
+# a reminder toast's Open: show that event
+fn focus_poll() {
+    bind f = os_cal_focus()
+    if len(f) < 1.5 { return 0.0 }
+    bind id = list_get(f, 0.0)
+    bind occ = list_get(f, 1.0)
+    if id > 0.5 && id < 4000000000.0 {
+        st_set("editor", "cal")
+        st_set("anchor", day_of(occ))
+        select_event(id, day_of(occ))
+        bind m = modf(occ, 1440.0)
+        st_set("wk_scroll", max(0.0, m - 120.0))
+    } else {
+        st_set("editor", "auto")
+    }
+    return 0.0
+}
+
+# ── main ─────────────────────────────────────────────────────────────────────
+fn frame_draw(ww, hh) {
+    st_set("now_lm", os_cal_now())
+    if time_now() - st_get("next_t", 0.0 - 99.0) > 15.0 || st_get("next_v", 0.0 - 1.0) != ver() {
+        st_set("next_ev", os_cal_next())
+        st_set("next_t", time_now())
+        st_set("next_v", ver())
+    }
+    bind modal = st_get("modal", "")
+    st_set("blk", pick(modal != "" || st_get("menu", 0.0 - 1.0) >= 0.0, 1.0, 0.0))
+    fillr(0.0, 0.0, ww, hh, C_BG)
+    bind ed = st_get("editor", "cal")
+    bind ctx = pick(ed == "auto", pick(st_get("ed_path", "") == "", "automations", "automations/" + fs_basename(st_get("ed_path", ""))), period_label())
+    if ed == "cal" && st_get("cview", "week") == "week" { bind ctx = "Week of " + os_cal_fmt(monday_of(st_get("anchor", today())) * 1440.0, "date") }
+    st_set("title_ctx", ctx)
+    views_row(ww)
+    bind top = TOP_Y + zz(64.0)
+    if ed == "cal" || ed == "agenda" {
+        transport_row(ww)
+        bind top = top + zz(46.0)
+    }
+    bind bottom = hh - zz(24.0)
+    bind bh = bottom - top
+    if ed == "auto" {
+        automations_view(0.0, top, ww, bh)
+    } else if ed == "log" {
+        log_view(0.0, top, ww, bh)
+    } else if ed == "cmds" {
+        cmds_view(0.0, top, ww, bh)
+    } else {
+        bind sw = pick(st_get("sidebar", 1.0) > 0.5 && ww > zz(900.0), zz(236.0), 0.0)
+        bind iw = pick(st_get("inspector", 1.0) > 0.5 && ww > zz(1100.0), zz(318.0), 0.0)
+        if sw > 0.0 { sidebar(0.0, top, sw, bh) }
+        if iw > 0.0 { inspector(ww - iw, top, iw, bh) }
+        bind gx = sw
+        bind gw = ww - sw - iw
+        if ed == "agenda" {
+            agenda_view(gx, top, gw, bh)
+        } else {
+            bind v = st_get("cview", "week")
+            if v == "day" { time_grid(gx, top, gw, bh, st_get("anchor", today()), 1.0) }
+            if v == "week" { time_grid(gx, top, gw, bh, monday_of(st_get("anchor", today())), 7.0) }
+            if v == "month" { month_view(gx, top, gw, bh) }
+            if v == "year" { year_view(gx, top, gw, bh) }
+        }
+    }
+    status_bar(ww, hh)
+    menu_bar(ww)
+    st_set("blk", 0.0)
+    if modal == "event" { ev_dialog() }
+    if modal == "scope_save" || modal == "scope_move" || modal == "scope_del" { scope_dialog() }
+    if modal == "keyring" { keyring_dialog() }
+    if modal == "examples" { examples_dialog() }
+    if modal == "palette" { palette_dialog() }
+    if modal == "cal" { cal_dialog() }
+    if modal == "dry" { text_dialog("Dry run -- what Run now would do (nothing was done)", st_get("dry", []), 3.0) }
+    if modal == "help" { text_dialog("The .lcron language", HELP, 2.0) }
+    menu_drop()
+}
+
+bind main = do {
+    open_window(1600.0, 960.0, "LingCal", 1.0)
+    st_set("font", font_load("apps/lingstation/assets/fonts/DaemonSans.ttf"))
+    settings_load()
+    # UI scale: the desktop's text size, then our own A- / A+
+    bind dpi = to_number(os_info("ui_dpi"))
+    if dpi < 50.0 { bind dpi = 100.0 }
+    bind base = dpi / 100.0
+    if get_height() < 800.0 { bind base = base * 0.85 }
+    st_set("k_base", base)
+    st_set("k", base * st_get("zoom", 1.1))
+    st_set("anchor", day_of(os_cal_now()))
+    st_set("editor", "cal")
+    st_set("menu", 0.0 - 1.0)
+    bind err = os_cal_load()
+    if err != "" { status("events.lcal: " + err, C_RED) }
+    if len(cals()) < 0.5 { os_cal_cal_set("Personal", 0.0, false, "") }
+    while window_is_open() {
+        u_begin()
+        st_set("eat_click", 0.0)
+        bind ww = get_width()
+        bind hh = get_height()
+        focus_poll()
+        if key_pressed("escape") {
+            if st_get("menu", 0.0 - 1.0) >= 0.0 {
+                st_set("menu", 0.0 - 1.0)
+            } else if st_get("modal", "") != "" {
+                if st_get("modal", "") == "scope_save" { st_set("modal", "event") } else { modal_close() }
+            } else if st_get("focus", "") != "" {
+                st_set("focus", "")
+            } else if st_get("drag_on", 0.0) > 0.5 {
+                st_set("drag_on", 0.0)
+            } else {
+                close_window()
+            }
+        }
+        if st_get("modal", "") == "" && st_get("menu", 0.0 - 1.0) < 0.0 { shortcuts() }
+        frame_draw(ww, hh)
+        tf_frame_end()
+        present()
+    }
+}

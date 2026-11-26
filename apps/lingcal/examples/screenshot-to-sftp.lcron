@@ -1,0 +1,35 @@
+# screenshot-to-sftp.lcron
+# Every 2 hours while I am awake: screenshot the desktop and drop it on the
+# NAS over SFTP, then delete the local copy.
+#
+# Before arming it:
+#   1. LingCal > Keyring > SSH key: Generate an Ed25519 key named "nas".
+#      Its public key is copied for you: add it to ~/.ssh/authorized_keys
+#      on the NAS (user "ling" here -- change it below).
+#   2. Run now once. The first connection shows the NAS's host-key
+#      fingerprint in Keyring > Hosts: check it, click Trust this key.
+#      From then on a different key fails loudly (it may be an attack).
+# The key never appears in this file: keyring("nas") is only its name.
+
+job "Screenshot to SFTP"
+    every 2h between 08:00 and 22:00      # = cron 0 8-22/2 * * *
+    at_boot  yes                          # also once when you sign in after a boot
+    missed   skip                         # PC off at 14:00? no catch-up shot
+
+# the whole screen as a PNG in Photos/Screenshots/ -> shot.path, shot.name, shot.size
+step shot   = screenshot(screen: "all")
+
+# up to the NAS, into a folder per day (made if missing); 3 tries, 5 s / 10 s / 15 s apart
+step upload = sftp.put(shot, "ling@nas.local:/shots/{date}/",
+                       key: keyring("nas"), retries: 3)
+
+# only once it is safely on the NAS
+step clean  = delete(shot)               when upload.ok
+
+# a red notice (it stays until dismissed) if anything failed
+on_fail  notify("Screenshot upload failed: {error}", sound: "soft")
+# and a line in the run log when it worked
+on_ok    log("saved {shot.name} ({shot.size})")
+
+# other actions: ssh.run("host", "cmd")  app.open("LingStationX")
+#   screenrec(secs: 30)  shell("hwinfo")  remind("text")  http.get(url)

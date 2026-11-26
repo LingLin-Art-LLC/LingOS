@@ -1,0 +1,799 @@
+# ============================================================
+# LingDiffusion for LingOS -- Stable Diffusion txt2img, native.
+# The LingStationX look (its palette and font), three tabs:
+#   Generate  prompt, negative prompt, sampler, steps, CFG, size, seed,
+#             Generate / Stop with progress, live preview, the result
+#   Gallery   every picture made here (Photos/LingDiffusion), newest first
+#   Settings  the backend: a GPU server on the LAN (LingDiffusion or the
+#             AUTOMATIC1111 WebUI, /sdapi/v1) or this PC's CPU
+# The work happens in the kernel (drivers/diffusion.rs, the ling-sd engine):
+# this program only draws and calls the diffusion_* builtins.
+# LingOS cannot drive an NVIDIA card itself: "GPU" here means the GPU of a
+# server on the network. With none, the picture is made on the CPU.
+# ============================================================
+
+bind C_BG = 1776411.0
+bind C_DEEP = 657930.0
+bind C_SIDE = 1447706.0
+bind C_LINE = 3947580.0
+bind C_SOFT = 2763826.0
+bind C_TEXT = 13488344.0
+bind C_DIM = 9211032.0
+bind C_STRONG = 16119285.0
+bind C_BTN = 3947580.0
+bind C_BTN_HOV = 4868682.0
+bind C_FIELD = 2960685.0
+bind C_SEL = 23680.0
+bind C_SEL_HI = 753584.0
+bind C_ORANGE = 16225310.0
+bind C_RED = 15551031.0
+bind C_GREEN = 4573296.0
+bind C_BLUE = 3910379.0
+bind C_YELLOW = 16242758.0
+
+# the desktop draws its window strip (title, Esc hint, buttons) over the top of an app's surface
+bind TOP_Y = 30.0
+
+bind SAMPLERS =["Euler a", "DPM++ 2M Karras", "Euler", "DPM++ 2M"]
+bind BACKENDS = ["auto", "remote", "local"]
+bind SIZES = ["512x512", "512x768", "768x512", "384x384", "256x256", "640x640"]
+
+# ---------- small helpers ----------
+fn choose(c, a, b) {
+    if c { return a }
+    return b
+}
+
+fn clampf(x, lo, hi) {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+
+# strings compare numerically in compiled Ling: test equality by length + position
+fn same(a, b) {
+    if str_len(a) != str_len(b) { return false }
+    if str_len(a) < 0.5 { return true }
+    return str_find(a, b) == 0.0
+}
+
+fn inside(mx, my, x, y, bw, bh) {
+    return mx >= x && my >= y && mx < x + bw && my < y + bh
+}
+
+fn clicked(x, y, bw, bh) {
+    return st_get("click", 0.0) > 0.5 && inside(st_get("mx", 0.0), st_get("my", 0.0), x, y, bw, bh)
+}
+
+fn hovered(x, y, bw, bh) {
+    return inside(st_get("mx", 0.0), st_get("my", 0.0), x, y, bw, bh)
+}
+
+fn font() { return st_get("font", 0.0) }
+
+fn txt(x, y, size, color, s) {
+    px_text(font(), x, y, size, color, s)
+}
+
+fn txt_w(size, s) {
+    return font_width(font(), size, s)
+}
+
+fn fit(size, maxw, s) {
+    return px_fit(font(), size, maxw, s)
+}
+
+fn fmt1(x) { return num_str(round(x * 10.0) / 10.0) }
+
+bind PRINTABLE = " !#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+fn typable(ch) {
+    if str_find(PRINTABLE, ch) >= 0.0 { return true }
+    bind ctl = st_get("ctl_chars", "")
+    if same(ctl, "") {
+        bind ctl = url_decode("%00%01%02%03%04%05%06%07%08%09%0A%0B%0C%0D%0E%0F%10%11%12%13%14%15%16%17%18%19%1A%1B%1C%1D%1E%1F%7F")
+        st_set("ctl_chars", ctl)
+    }
+    return str_find(ctl, ch) < 0.0
+}
+
+# ---------- widgets ----------
+fn button(x, y, bw, bh, label, accent) {
+    bind hov = hovered(x, y, bw, bh)
+    bind bg = C_BTN
+    if hov { bind bg = C_BTN_HOV }
+    if accent > 0.5 {
+        bind bg = C_ORANGE
+        if hov { bind bg = 16759871.0 }
+    }
+    px_rrect(x, y, bw, bh, 5.0, bg)
+    bind fg = C_TEXT
+    if accent > 0.5 { bind fg = C_DEEP }
+    bind tw = txt_w(14.0, label)
+    txt(x + (bw - tw) / 2.0, y + (bh - 17.0) / 2.0, 14.0, fg, label)
+    return clicked(x, y, bw, bh)
+}
+
+fn label(x, y, s) {
+    txt(x, y, 12.0, C_DIM, s)
+}
+
+# word-wrapped text inside a width; returns the height used
+fn wrap(x, y, maxw, size, color, s, maxlines) {
+    bind words = str_split(s, " ")
+    bind line = ""
+    bind n = 0.0
+    bind i = 0.0
+    while i < len(words) {
+        bind wd = list_get(words, i)
+        bind cand = wd
+        if str_len(line) > 0.0 { bind cand = line + " " + wd }
+        if txt_w(size, cand) > maxw && str_len(line) > 0.0 {
+            if n < maxlines { txt(x, y + n * (size + 4.0), size, color, line) }
+            bind n = n + 1.0
+            bind line = wd
+        } else {
+            bind line = cand
+        }
+        bind i = i + 1.0
+    }
+    if str_len(line) > 0.0 {
+        if n < maxlines { txt(x, y + n * (size + 4.0), size, color, line) }
+        bind n = n + 1.0
+    }
+    return clampf(n, 1.0, maxlines) * (size + 4.0)
+}
+
+# a text field bound to st key `key`; multi-line fields wrap
+fn field(x, y, bw, bh, key, placeholder) {
+    bind focused = same(st_get("focus", ""), key)
+    px_rrect(x, y, bw, bh, 5.0, C_FIELD)
+    bind oc = C_SOFT
+    if focused { bind oc = C_SEL_HI }
+    px_rrect_outline(x, y, bw, bh, 5.0, oc)
+    if clicked(x, y, bw, bh) {
+        st_set("focus", key)
+        st_set("focus_hit", 1.0)
+    }
+    bind v = st_get(key, "")
+    bind caret = ""
+    if focused && floor(os_uptime() * 2.0) - floor(os_uptime()) * 2.0 < 0.5 { bind caret = "|" }
+    px_clip(x + 2.0, y + 2.0, bw - 4.0, bh - 4.0)
+    if str_len(v) < 0.5 && !focused {
+        txt(x + 8.0, y + 6.0, 14.0, C_DIM, placeholder)
+    } else if bh > 40.0 {
+        wrap(x + 8.0, y + 6.0, bw - 16.0, 14.0, C_TEXT, v + caret, floor((bh - 8.0) / 18.0))
+    } else {
+        bind shown = v + caret
+        while txt_w(14.0, shown) > bw - 16.0 && str_len(shown) > 1.0 {
+            bind shown = str_slice(shown, 1.0, str_len(shown) - 1.0)
+        }
+        txt(x + 8.0, y + (bh - 17.0) / 2.0, 14.0, C_TEXT, shown)
+    }
+    px_unclip()
+}
+
+# what was typed goes into the focused field
+fn type_into_focus() {
+    bind pend = text_poll()
+    bind f = st_get("focus", "")
+    if same(f, "") { return 0.0 }
+    bind v = st_get(f, "")
+    if key_pressed("backspace") && str_len(v) > 0.0 { bind v = str_slice(v, 0.0, str_len(v) - 1.0) }
+    bind i = 0.0
+    while i < str_len(pend) {
+        bind ch = str_slice(pend, i, 1.0)
+        if typable(ch) { bind v = v + ch }
+        bind i = i + 1.0
+    }
+    if same(f, "host_port") {
+        bind digits = ""
+        bind k = 0.0
+        while k < str_len(v) {
+            bind ch = str_slice(v, k, 1.0)
+            if str_find("0123456789", ch) >= 0.0 && str_len(digits) < 5.0 { bind digits = digits + ch }
+            bind k = k + 1.0
+        }
+        bind v = digits
+    }
+    if same(f, "seed") || same(f, "steps_s") {
+        # digits only (and a leading minus for a random seed)
+        bind clean = ""
+        bind k = 0.0
+        while k < str_len(v) {
+            bind ch = str_slice(v, k, 1.0)
+            if str_find("0123456789", ch) >= 0.0 || (k < 0.5 && same(ch, "-")) { bind clean = clean + ch }
+            bind k = k + 1.0
+        }
+        bind v = clean
+    }
+    st_set(f, v)
+    return 0.0
+}
+
+# "<  value  >" stepper; returns -1, 0 or +1
+fn stepper(x, y, bw, lbl, value) {
+    label(x, y, lbl)
+    bind d = 0.0
+    if button(x, y + 16.0, 28.0, 28.0, "-", 0.0) { bind d = -1.0 }
+    px_rrect(x + 32.0, y + 16.0, bw - 64.0, 28.0, 5.0, C_FIELD)
+    bind tw = txt_w(14.0, value)
+    txt(x + 32.0 + (bw - 64.0 - tw) / 2.0, y + 21.0, 14.0, C_STRONG, value)
+    if button(x + bw - 28.0, y + 16.0, 28.0, 28.0, "+", 0.0) { bind d = 1.0 }
+    return d
+}
+
+# a row of choices; returns the index chosen (or the current one)
+fn choices(x, y, bw, items, cur) {
+    bind n = len(items)
+    bind cw = (bw - (n - 1.0) * 4.0) / n
+    bind pick = cur
+    bind i = 0.0
+    while i < n {
+        bind cx = x + i * (cw + 4.0)
+        bind on = i == cur
+        bind bg = C_BTN
+        if on { bind bg = C_SEL }
+        if hovered(cx, y, cw, 28.0) && !on { bind bg = C_BTN_HOV }
+        px_rrect(cx, y, cw, 28.0, 5.0, bg)
+        bind s = fit(13.0, cw - 8.0, list_get(items, i))
+        txt(cx + (cw - txt_w(13.0, s)) / 2.0, y + 6.0, 13.0, choose(on, C_STRONG, C_TEXT), s)
+        if clicked(cx, y, cw, 28.0) { bind pick = i }
+        bind i = i + 1.0
+    }
+    return pick
+}
+
+fn backend_name(i) {
+    if i < 0.5 { return "Auto" }
+    if i < 1.5 { return "GPU server" }
+    return "This PC (CPU)"
+}
+
+# ---------- settings ----------
+fn save_settings() {
+    bind s = "server=" + st_get("server", "") + "\n"
+    bind s = s + "backend=" + num_str(st_get("backend", 0.0)) + "\n"
+    bind s = s + "model=" + st_get("model", "") + "\n"
+    bind s = s + "sampler=" + num_str(st_get("sampler", 0.0)) + "\n"
+    bind s = s + "steps=" + num_str(st_get("steps", 20.0)) + "\n"
+    bind s = s + "cfg=" + num_str(st_get("cfg", 7.0)) + "\n"
+    bind s = s + "w=" + num_str(st_get("w", 512.0)) + "\n"
+    bind s = s + "h=" + num_str(st_get("h", 512.0)) + "\n"
+    write_file("settings.txt", s)
+}
+
+fn load_settings() {
+    bind lines = str_split(read_file("settings.txt"), "\n")
+    bind i = 0.0
+    while i < len(lines) {
+        bind ln = list_get(lines, i)
+        bind eq_at = str_find(ln, "=")
+        if eq_at > 0.0 {
+            bind key = str_slice(ln, 0.0, eq_at)
+            bind val = str_slice(ln, eq_at + 1.0, str_len(ln) - eq_at - 1.0)
+            if same(key, "server") || same(key, "model") {
+                st_set(key, val)
+            } else {
+                st_set(key, to_number(val))
+            }
+        }
+        bind i = i + 1.0
+    }
+}
+
+# ---------- the Generate tab ----------
+fn start_generation() {
+    bind seed = to_number(st_get("seed", "-1"))
+    if same(st_get("seed", ""), "") || same(st_get("seed", ""), "-") { bind seed = 0.0 - 1.0 }
+    bind ok = diffusion_generate(list_get(BACKENDS, st_get("backend", 0.0)), st_get("prompt", ""), st_get("negative", ""), list_get(SAMPLERS, st_get("sampler", 0.0)), st_get("steps", 20.0), st_get("cfg", 7.0), st_get("w", 512.0), st_get("h", 512.0), seed)
+    if ok { save_settings() }
+}
+
+fn draw_generate(x0, y0, ww, hh) {
+    if same(st_get("focus", ""), "server") || is_host_field(st_get("focus", "")) { st_set("focus", "prompt") }
+    bind pw = 440.0
+    px_rect(x0, y0, pw, hh, C_SIDE)
+    px_vline(x0 + pw, y0, hh, C_LINE)
+    bind x = x0 + 16.0
+    bind fw = pw - 32.0
+    bind y = y0 + 14.0
+    label(x, y, "PROMPT")
+    field(x, y + 16.0, fw, 118.0, "prompt", "what to draw: a red fox in the snow, watercolor")
+    bind y = y + 144.0
+    label(x, y, "NEGATIVE PROMPT")
+    field(x, y + 16.0, fw, 62.0, "negative", "what to avoid: blurry, lowres")
+    bind y = y + 90.0
+    label(x, y, "SAMPLER")
+    st_set("sampler", choices(x, y + 16.0, fw, SAMPLERS, st_get("sampler", 0.0)))
+    bind y = y + 56.0
+    bind half = (fw - 12.0) / 2.0
+    bind d = stepper(x, y, half, "STEPS", num_str(st_get("steps", 20.0)))
+    st_set("steps", clampf(st_get("steps", 20.0) + d, 1.0, 150.0))
+    bind d = stepper(x + half + 12.0, y, half, "CFG SCALE", fmt1(st_get("cfg", 7.0)))
+    st_set("cfg", clampf(round((st_get("cfg", 7.0) + d * 0.5) * 2.0) / 2.0, 1.0, 30.0))
+    bind y = y + 56.0
+    bind d = stepper(x, y, half, "WIDTH", num_str(st_get("w", 512.0)))
+    st_set("w", clampf(st_get("w", 512.0) + d * 64.0, 64.0, 1024.0))
+    bind d = stepper(x + half + 12.0, y, half, "HEIGHT", num_str(st_get("h", 512.0)))
+    st_set("h", clampf(st_get("h", 512.0) + d * 64.0, 64.0, 1024.0))
+    bind y = y + 56.0
+    label(x, y, "SEED  (-1 = random)")
+    field(x, y + 16.0, fw - 128.0, 28.0, "seed", "-1")
+    if button(x + fw - 120.0, y + 16.0, 56.0, 28.0, "Dice", 0.0) { st_set("seed", "-1") }
+    if button(x + fw - 60.0, y + 16.0, 60.0, 28.0, "Last", 0.0) {
+        bind ls = diffusion_result_seed()
+        if ls >= 0.0 { st_set("seed", num_str(ls)) }
+    }
+    bind y = y + 56.0
+    label(x, y, "RENDER ON")
+    st_set("backend", choices(x, y + 16.0, fw, ["Auto", "GPU server", "This PC (CPU)"], st_get("backend", 0.0)))
+    bind y = y + 52.0
+    bind state = diffusion_state()
+    bind busy = same(state, "working") || same(state, "loading")
+    if busy {
+        if button(x, y, fw, 40.0, "Stop", 0.0) { diffusion_cancel() }
+    } else {
+        if button(x, y, fw, 40.0, "Generate", 1.0) { start_generation() }
+        if (key_down("ctrl") && key_pressed("enter")) || key_pressed("f5") { start_generation() }
+        # F6 picks where it renders: Auto -> GPU server -> This PC
+        if key_pressed("f6") { st_set("backend", st_get("backend", 0.0) + 1.0 - floor((st_get("backend", 0.0) + 1.0) / 3.0) * 3.0) }
+    }
+    bind y = y + 50.0
+    # progress
+    bind prog = diffusion_progress()
+    px_rrect(x, y, fw, 8.0, 4.0, C_DEEP)
+    bind pc = C_BLUE
+    if same(state, "error") { bind pc = C_RED }
+    if same(state, "done") { bind pc = C_GREEN }
+    if prog > 0.001 { px_rrect(x, y, fw * clampf(prog, 0.0, 1.0), 8.0, 4.0, pc) }
+    bind msg = diffusion_message()
+    bind elapsed_s = diffusion_elapsed()
+    bind y = y + 16.0
+    if busy { txt(x, y, 13.0, C_TEXT, fit(13.0, fw, msg + "   " + num_str(floor(elapsed_s)) + " s")) } else { wrap(x, y, fw, 13.0, choose(same(state, "error"), C_RED, C_TEXT), msg, 3.0) }
+
+    # the picture
+    bind ix = x0 + pw + 16.0
+    bind iy = y0 + 14.0
+    bind iw = ww - pw - 32.0
+    bind ih = hh - 150.0
+    px_rect(ix, iy, iw, ih, C_DEEP)
+    px_rect_outline_soft(ix, iy, iw, ih)
+    if !diffusion_draw(ix + 4.0, iy + 4.0, iw - 8.0, ih - 8.0) {
+        bind hint = "Write a prompt and press Generate (Ctrl+Enter)."
+        txt(ix + (iw - txt_w(16.0, hint)) / 2.0, iy + ih / 2.0 - 10.0, 16.0, C_DIM, hint)
+    }
+    # right-click on the picture: Copy / Cut / Paste
+    if st_get("rclick", 0.0) > 0.5 && hovered(ix, iy, iw, ih) { ctx_open_at(choose(diffusion_has_result(), "result", ""), "") }
+    bind iy2 = iy + ih + 8.0
+    if diffusion_has_result() {
+        bind by = diffusion_result_by()
+        txt(ix, iy2, 13.0, C_DIM, fit(13.0, iw - 260.0, diffusion_result_size() + "  -  " + by))
+        if button(ix + iw - 250.0, iy2 - 4.0, 120.0, 28.0, "Save as PNG", 0.0) {
+            bind dest = dlg_save(fs_home() + "/Photos", "png", "lingdiffusion-" + num_str(diffusion_result_seed()) + ".png")
+            if str_len(dest) > 0.0 {
+                if diffusion_save_as(dest) { st_set("note", "saved " + dest) } else { st_set("note", "could not save " + dest) }
+            }
+        }
+        if button(ix + iw - 124.0, iy2 - 4.0, 124.0, 28.0, "Use this seed", 0.0) { st_set("seed", num_str(diffusion_result_seed())) }
+        bind info = diffusion_result_info()
+        wrap(ix, iy2 + 30.0, iw, 12.0, C_TEXT, str_replace(info, "\n", "  |  "), 4.0)
+        bind note = st_get("note", "")
+        if str_len(note) < 0.5 { bind note = "saved to " + diffusion_result_path() }
+        txt(ix, iy2 + 100.0, 12.0, C_GREEN, fit(12.0, iw, note))
+    }
+}
+
+# ---------- the picture clipboard: right-click menu, Ctrl+C / Ctrl+X / Ctrl+V ----------
+# The clipboard is the system's (drivers/clipboard.rs): a picture copied here pastes
+# in Files and LingAnime, and theirs paste here (into the gallery).
+bind MENU_W = 210.0
+bind MENU_IH = 30.0
+bind C_GREYED = 5921370.0
+
+# the picture a menu / shortcut acts on: "result", "thumb" (st ctx_path), "" for none
+fn ctx_open_at(kind, path) {
+    st_set("ctx", 1.0)
+    st_set("ctx_kind", kind)
+    st_set("ctx_path", path)
+    st_set("ctx_x", st_get("mx", 0.0))
+    st_set("ctx_y", st_get("my", 0.0))
+}
+
+fn has_target(kind) {
+    return same(kind, "result") || same(kind, "thumb")
+}
+
+fn clip_copy(kind0, path0, cut) {
+    bind ok = false
+    bind kind = kind0
+    bind path = path0
+    if same(kind, "result") {
+        if cut && str_len(diffusion_result_path()) > 0.0 {
+            # cutting the result cuts its file in the gallery
+            bind path = diffusion_result_path()
+            bind kind = "thumb"
+        } else {
+            bind ok = diffusion_copy_result()
+        }
+    }
+    if same(kind, "thumb") {
+        if cut { bind ok = clipboard_image_cut_file(path) } else { bind ok = clipboard_image_copy_file(path) }
+    }
+    if !ok {
+        st_set("note", "could not copy the picture")
+        return 0.0
+    }
+    if cut {
+        # the picture stays on the clipboard either way: ask whether it leaves the gallery now
+        # (kept, it moves away when it is pasted into a folder in Files)
+        st_set("confirm", path)
+        st_set("note", "cut " + fs_basename(path))
+    } else {
+        st_set("note", "copied the picture - paste it in LingAnime, Files or here")
+    }
+    return 0.0
+}
+
+fn clip_paste() {
+    if !clipboard_has_image() {
+        st_set("note", "no picture on the clipboard")
+        return 0.0
+    }
+    bind p = diffusion_paste()
+    if str_len(p) < 0.5 {
+        st_set("note", "could not paste into " + diffusion_gallery_dir())
+        return 0.0
+    }
+    if st_get("tab", 0.0) < 0.5 { diffusion_open(p) }
+    st_set("note", "pasted into the gallery: " + fs_basename(p))
+    return 0.0
+}
+
+fn ctx_action(i) {
+    bind kind = st_get("ctx_kind", "")
+    bind path = st_get("ctx_path", "")
+    if i < 0.5 && has_target(kind) { clip_copy(kind, path, false) }
+    if i > 0.5 && i < 1.5 && has_target(kind) { clip_copy(kind, path, true) }
+    if i > 1.5 { clip_paste() }
+    return 0.0
+}
+
+fn menu_item_on(i) {
+    if i > 1.5 { return clipboard_has_image() }
+    return has_target(st_get("ctx_kind", ""))
+}
+
+# drawn last, over everything; a click on it was kept from the page (st mclick)
+fn draw_ctx_menu(ww, hh) {
+    if st_get("ctx", 0.0) < 0.5 { return 0.0 }
+    bind labels = ["Copy", "Cut", "Paste"]
+    bind keys = ["Ctrl+C", "Ctrl+X", "Ctrl+V"]
+    bind mh = MENU_IH * 3.0 + 8.0
+    bind x = clampf(st_get("ctx_x", 0.0), 0.0, ww - MENU_W - 4.0)
+    bind y = clampf(st_get("ctx_y", 0.0), TOP_Y, hh - mh - 4.0)
+    px_rrect(x + 3.0, y + 4.0, MENU_W, mh, 7.0, C_DEEP)
+    px_rrect(x, y, MENU_W, mh, 7.0, C_SIDE)
+    px_rrect_outline(x, y, MENU_W, mh, 7.0, C_SOFT)
+    bind mx = st_get("mx", 0.0)
+    bind my = st_get("my", 0.0)
+    bind i = 0.0
+    while i < 3.0 {
+        bind iy = y + 4.0 + i * MENU_IH
+        bind on = menu_item_on(i)
+        if on && inside(mx, my, x + 4.0, iy, MENU_W - 8.0, MENU_IH) { px_rrect(x + 4.0, iy, MENU_W - 8.0, MENU_IH, 5.0, C_SEL) }
+        bind col = choose(on, C_TEXT, C_GREYED)
+        txt(x + 16.0, iy + 7.0, 14.0, col, list_get(labels, i))
+        bind kw = txt_w(12.0, list_get(keys, i))
+        txt(x + MENU_W - 14.0 - kw, iy + 8.0, 12.0, choose(on, C_DIM, C_GREYED), list_get(keys, i))
+        if st_get("mclick", 0.0) > 0.5 && on && inside(mx, my, x + 4.0, iy, MENU_W - 8.0, MENU_IH) {
+            st_set("ctx", 0.0)
+            st_set("mclick", 0.0)
+            ctx_action(i)
+        }
+        bind i = i + 1.0
+    }
+    # a click anywhere else (or on a greyed item outside the box) shuts it
+    if st_get("mclick", 0.0) > 0.5 && !inside(mx, my, x, y, MENU_W, mh) { st_set("ctx", 0.0) }
+    if key_pressed("escape") { st_set("ctx", 0.0) }
+    return 0.0
+}
+
+# "Remove it from the gallery?" after a Cut
+fn draw_confirm(ww, hh) {
+    bind p = st_get("confirm", "")
+    if str_len(p) < 0.5 { return 0.0 }
+    bind bw = 460.0
+    bind bh = 150.0
+    bind x = (ww - bw) / 2.0
+    bind y = (hh - bh) / 2.0
+    px_rrect(x + 4.0, y + 5.0, bw, bh, 9.0, C_DEEP)
+    px_rrect(x, y, bw, bh, 9.0, C_SIDE)
+    px_rrect_outline(x, y, bw, bh, 9.0, C_SOFT)
+    txt(x + 20.0, y + 18.0, 16.0, C_STRONG, "Cut " + fit(16.0, bw - 80.0, fs_basename(p)))
+    wrap(x + 20.0, y + 46.0, bw - 40.0, 13.0, C_TEXT, "It is on the clipboard. Remove it from the gallery now? Kept, it moves away when you paste it into a folder in Files.", 3.0)
+    bind keep = false
+    bind remove = false
+    st_set("click", st_get("mclick", 0.0))
+    if button(x + bw - 250.0, y + bh - 46.0, 110.0, 32.0, "Keep", 0.0) { bind keep = true }
+    if button(x + bw - 130.0, y + bh - 46.0, 110.0, 32.0, "Remove", 1.0) || key_pressed("enter") { bind remove = true }
+    st_set("click", 0.0)
+    if remove {
+        diffusion_delete(p)
+        st_set("note", "removed " + fs_basename(p) + " from the gallery (it is still on the clipboard)")
+        st_set("confirm", "")
+    } else if keep || key_pressed("escape") {
+        st_set("confirm", "")
+    }
+    return 0.0
+}
+
+# Ctrl+C / Ctrl+X / Ctrl+V: on the Gallery the picture under the pointer, on Generate the result
+# (only while no text field has the keyboard: there the keys belong to the text)
+fn clip_keys() {
+    if !key_down("ctrl") { return 0.0 }
+    if str_len(st_get("confirm", "")) > 0.5 { return 0.0 }
+    bind tab = st_get("tab", 0.0)
+    if tab > 1.5 { return 0.0 }
+    if tab < 0.5 && str_len(st_get("focus", "")) > 0.5 { return 0.0 }
+    bind kind = ""
+    bind path = ""
+    if tab < 0.5 && diffusion_has_result() { bind kind = "result" }
+    if tab > 0.5 && str_len(st_get("hover_thumb", "")) > 0.5 {
+        bind kind = "thumb"
+        bind path = st_get("hover_thumb", "")
+    }
+    if key_pressed("c") && has_target(kind) { clip_copy(kind, path, false) }
+    if key_pressed("x") && has_target(kind) { clip_copy(kind, path, true) }
+    if key_pressed("v") { clip_paste() }
+    return 0.0
+}
+
+fn px_rect_outline_soft(x, y, bw, bh) {
+    px_outline(x, y, bw, bh, C_SOFT)
+}
+
+# ---------- the Gallery tab ----------
+fn draw_gallery(x0, y0, ww, hh) {
+    bind files = diffusion_gallery()
+    bind cell = 200.0
+    bind gap = 12.0
+    bind cols = floor((ww - 32.0 + gap) / (cell + gap))
+    if cols < 1.0 { bind cols = 1.0 }
+    txt(x0 + 16.0, y0 + 12.0, 13.0, C_DIM, num_str(len(files)) + " pictures in " + diffusion_gallery_dir())
+    bind gnote = st_get("note", "")
+    if str_len(gnote) > 0.5 { txt(x0 + ww * 0.5, y0 + 12.0, 13.0, C_GREEN, fit(13.0, ww * 0.5 - 16.0, gnote)) }
+    bind rows_total = floor((len(files) + cols - 1.0) / cols)
+    bind scroll = clampf(st_get("gscroll", 0.0) - mouse_scroll() * 60.0, 0.0, clampf(rows_total * (cell + gap) - (hh - 50.0), 0.0, 1000000.0))
+    st_set("gscroll", scroll)
+    px_clip(x0, y0 + 36.0, ww, hh - 36.0)
+    st_set("hover_thumb", "")
+    bind in_grid = st_get("my", 0.0) > y0 + 36.0
+    bind i = 0.0
+    while i < len(files) {
+        bind r = floor(i / cols)
+        bind c = i - r * cols
+        bind cx = x0 + 16.0 + c * (cell + gap)
+        bind cy = y0 + 40.0 + r * (cell + gap) - scroll
+        if cy + cell > y0 && cy < y0 + hh {
+            bind p = list_get(files, i)
+            px_rect(cx, cy, cell, cell, C_DEEP)
+            diffusion_thumb(p, cx + 2.0, cy + 2.0, cell - 4.0, cell - 4.0)
+            if hovered(cx, cy, cell, cell) && in_grid {
+                px_outline(cx, cy, cell, cell, C_ORANGE)
+                st_set("hover_thumb", p)
+            }
+            if clicked(cx, cy, cell, cell) && st_get("my", 0.0) > y0 + 36.0 {
+                diffusion_open(p)
+                st_set("tab", 0.0)
+                st_set("note", "opened " + fs_basename(p))
+            }
+        }
+        bind i = i + 1.0
+    }
+    px_unclip()
+    # right-click: on a picture Copy / Cut / Paste, on the empty grid Paste
+    if st_get("rclick", 0.0) > 0.5 && in_grid && hovered(x0, y0 + 36.0, ww, hh - 36.0) {
+        bind hp = st_get("hover_thumb", "")
+        ctx_open_at(choose(str_len(hp) > 0.5, "thumb", ""), hp)
+    }
+    if len(files) < 0.5 {
+        bind hint = "Nothing here yet: every picture you generate is kept here."
+        txt(x0 + (ww - txt_w(16.0, hint)) / 2.0, y0 + hh / 2.0, 16.0, C_DIM, hint)
+    }
+}
+
+# ---------- the Settings tab ----------
+fn draw_settings(x0, y0, ww, hh) {
+    # the server address takes the keyboard, unless a field of the server-hosting panel has it
+    if !is_host_field(st_get("focus", "")) { st_set("focus", "server") }
+    bind x = x0 + 24.0
+    bind y = y0 + 18.0
+    bind fw = clampf(ww - 48.0, 300.0, 760.0)
+    txt(x, y, 18.0, C_STRONG, "Where pictures are made")
+    bind y = y + 30.0
+    st_set("backend", choices(x, y, fw, ["Auto: GPU server if one answers, else this PC", "GPU server", "This PC (CPU)"], st_get("backend", 0.0)))
+    bind y = y + 40.0
+    wrap(x, y, fw, 13.0, C_DIM, "LingOS cannot run programs on an NVIDIA card itself. The GPU is used through a GPU server: LingDiffusion (run.bat --listen 0.0.0.0) or the AUTOMATIC1111 WebUI (--api --listen) on a PC of this network, over its /sdapi/v1 API.", 3.0)
+    bind y = y + 62.0
+
+    txt(x, y, 16.0, C_STRONG, "GPU server")
+    bind y = y + 26.0
+    label(x, y, "ADDRESS (host:port, key@host:port with an access key; empty = look for one)")
+    field(x, y + 16.0, fw - 250.0, 30.0, "server", "e.g. 192.168.1.20:7860")
+    if button(x + fw - 242.0, y + 16.0, 110.0, 30.0, "Use + test", 0.0) {
+        diffusion_set_server(st_get("server", ""))
+        save_settings()
+    }
+    if button(x + fw - 126.0, y + 16.0, 126.0, 30.0, "Search network", 0.0) || key_pressed("f4") { diffusion_discover() }
+    if same(st_get("focus", ""), "server") && key_pressed("enter") {
+        diffusion_set_server(st_get("server", ""))
+        save_settings()
+    }
+    bind y = y + 56.0
+    bind sst = diffusion_server_state()
+    bind scol = C_DIM
+    if same(sst, "online") { bind scol = C_GREEN }
+    if same(sst, "offline") { bind scol = C_RED }
+    if same(sst, "searching") || same(sst, "checking") { bind scol = C_YELLOW }
+    px_disc(x + 6.0, y + 8.0, 5.0, scol)
+    txt(x + 18.0, y, 14.0, C_TEXT, fit(14.0, fw - 20.0, sst + "   " + diffusion_server_info()))
+    bind y = y + 40.0
+
+    txt(x, y, 16.0, C_STRONG, "This PC")
+    bind y = y + 26.0
+    txt(x, y, 13.0, C_TEXT, "CPU: " + diffusion_cpu() + "    memory: " + diffusion_memory())
+    bind y = y + 22.0
+    wrap(x, y, fw, 13.0, C_DIM, "Stable Diffusion 1.5 checkpoints (single-file .safetensors, about 2 GB) are read from a USB stick or the data disk: put them in models/ or models/Stable-diffusion/ on it. Pick one below.", 3.0)
+    bind y = y + 44.0
+    bind models = st_get("models", [])
+    if st_get("models_t", 0.0) < 0.5 || button(x + fw - 100.0, y - 4.0, 100.0, 26.0, "Rescan", 0.0) {
+        bind models = diffusion_models()
+        st_set("models", models)
+        st_set("models_t", 1.0)
+    }
+    bind cur = st_get("model", "")
+    bind loaded = diffusion_model_loaded()
+    if len(models) < 0.5 {
+        txt(x, y + 4.0, 14.0, C_RED, "no checkpoint found on the mounted volumes")
+    }
+    bind i = 0.0
+    while i < len(models) && i < 8.0 {
+        bind p = list_get(models, i)
+        bind ry = y + 26.0 + i * 30.0
+        bind on = same(p, cur) || (same(cur, "") && i < 0.5)
+        px_rrect(x, ry, fw, 26.0, 5.0, choose(on, C_SEL, C_FIELD))
+        bind tag = ""
+        if same(p, loaded) { bind tag = "   (loaded)" }
+        txt(x + 10.0, ry + 4.0, 14.0, C_TEXT, fit(14.0, fw - 20.0, p + tag))
+        if clicked(x, ry, fw, 26.0) {
+            st_set("model", p)
+            diffusion_set_model(p)
+            save_settings()
+        }
+        bind i = i + 1.0
+    }
+    bind y = y + 34.0 + clampf(len(models), 1.0, 8.0) * 30.0
+    if str_len(loaded) > 0.0 {
+        if button(x, y, 170.0, 30.0, "Unload the model", 0.0) { diffusion_unload() }
+    }
+    # serving other machines: a column of its own on a wide window, else below
+    bind hx = x + fw + 40.0
+    bind hw = ww - fw - 40.0 - 48.0
+    if hw >= 420.0 {
+        draw_host(hx, y0 + 18.0, clampf(hw, 420.0, 720.0))
+    } else {
+        draw_host(x, y + 44.0, fw)
+    }
+}
+
+# ---------- main ----------
+bind main = do {
+    open_window(1600.0, 900.0, "LingDiffusion", 1.0)
+    os_option("esc_minimizes", true)
+    st_set("font", font_load("static/fonts/lingstation.ttf", 400.0))
+    st_set("tab", 0.0)
+    st_set("steps", 20.0)
+    st_set("cfg", 7.0)
+    st_set("w", 512.0)
+    st_set("h", 512.0)
+    st_set("seed", "-1")
+    st_set("prompt", "a cozy cabin in a snowy forest at night, warm light in the windows, digital painting")
+    st_set("negative", "blurry, lowres")
+    st_set("focus", "prompt")
+    load_settings()
+    diffusion_set_model(st_get("model", ""))
+    diffusion_set_server(st_get("server", ""))
+    if str_len(st_get("server", "")) < 0.5 { diffusion_discover() }
+    bind was_down = false
+    bind was_rdown = false
+    while window_is_open() {
+        bind ww = get_width()
+        bind hh = get_height()
+        bind down = mouse_down()
+        st_set("mx", mouse_x())
+        st_set("my", mouse_y())
+        st_set("click", choose(down && !was_down, 1.0, 0.0))
+        bind was_down = down
+        bind rdown = mouse_down_right()
+        st_set("rclick", choose(rdown && !was_rdown, 1.0, 0.0))
+        bind was_rdown = rdown
+        # the right-click menu and the Cut question take the clicks while they are open
+        st_set("mclick", 0.0)
+        bind modal = str_len(st_get("confirm", "")) > 0.5
+        if st_get("ctx", 0.0) > 0.5 || modal {
+            st_set("mclick", st_get("click", 0.0))
+            st_set("click", 0.0)
+        }
+        if modal { st_set("rclick", 0.0) }
+        if st_get("rclick", 0.0) > 0.5 { st_set("ctx", 0.0) }
+        st_set("focus_hit", 0.0)
+        type_into_focus()
+        if key_pressed("tab") {
+            if same(st_get("focus", ""), "prompt") { st_set("focus", "negative") } else { st_set("focus", "prompt") }
+        }
+
+        px_rect(0.0, 0.0, ww, hh, C_BG)
+        # the bar (below the desktop's window strip)
+        bind top = TOP_Y
+        px_rect(0.0, top, ww, 44.0, C_DEEP)
+        px_hline(0.0, top + 44.0, ww, C_LINE)
+        txt(16.0, top + 11.0, 18.0, C_ORANGE, "Ling")
+        txt(16.0 + txt_w(18.0, "Ling"), top + 11.0, 18.0, C_STRONG, "Diffusion")
+        bind tabs = ["Generate", "Gallery", "Settings"]
+        bind tx = 180.0
+        bind t = 0.0
+        while t < 3.0 {
+            bind nm = list_get(tabs, t)
+            bind tw = txt_w(15.0, nm) + 28.0
+            bind on = st_get("tab", 0.0) == t
+            if on { px_rrect(tx, top + 7.0, tw, 30.0, 6.0, C_SEL) } else if hovered(tx, top + 7.0, tw, 30.0) { px_rrect(tx, top + 7.0, tw, 30.0, 6.0, C_BTN) }
+            txt(tx + 14.0, top + 13.0, 15.0, choose(on, C_STRONG, C_TEXT), nm)
+            if clicked(tx, top + 7.0, tw, 30.0) { st_set("tab", t) }
+            bind tx = tx + tw + 6.0
+            bind t = t + 1.0
+        }
+        # where the next picture is made
+        bind sst = diffusion_server_state()
+        bind b = st_get("backend", 0.0)
+        bind badge = "CPU: " + diffusion_cpu()
+        bind bcol = C_BLUE
+        if b < 1.5 && same(sst, "online") {
+            bind badge = "GPU server: " + diffusion_server_info()
+            bind bcol = C_GREEN
+        } else if b > 0.5 && b < 1.5 {
+            bind badge = "GPU server: " + sst
+            bind bcol = C_RED
+        } else if same(sst, "searching") && b < 0.5 {
+            bind badge = "looking for a GPU server...  (CPU meanwhile)"
+            bind bcol = C_YELLOW
+        }
+        bind bw = clampf(txt_w(13.0, badge) + 30.0, 120.0, ww * 0.45)
+        px_rrect(ww - bw - 14.0, top + 9.0, bw, 26.0, 13.0, C_SIDE)
+        px_disc(ww - bw - 1.0, top + 22.0, 4.0, bcol)
+        txt(ww - bw + 8.0, top + 13.0, 13.0, C_TEXT, fit(13.0, bw - 26.0, badge))
+
+        bind tab = st_get("tab", 0.0)
+        bind cy = top + 45.0
+        if tab < 0.5 {
+            draw_generate(0.0, cy, ww, hh - cy)
+        } else if tab < 1.5 {
+            draw_gallery(0.0, cy, ww, hh - cy)
+        } else {
+            draw_settings(0.0, cy, ww, hh - cy)
+        }
+        # keyboard: F1 / F2 / F3 switch tabs, F5 generates
+        if key_pressed("f1") { st_set("tab", 0.0) }
+        if key_pressed("f2") { st_set("tab", 1.0) }
+        if key_pressed("f3") { st_set("tab", 2.0) }
+        clip_keys()
+        draw_ctx_menu(ww, hh)
+        draw_confirm(ww, hh)
+        # a click outside every field drops the focus
+        if st_get("click", 0.0) > 0.5 && st_get("focus_hit", 0.0) < 0.5 { st_set("focus", "") }
+        if key_down("ctrl") && key_pressed("q") {
+            close_window()
+        }
+        present()
+    }
+}

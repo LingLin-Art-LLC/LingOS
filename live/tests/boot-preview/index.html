@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LingOS Boot Screen — Preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@500;700&family=ZCOOL+XiaoWei&display=swap" rel="stylesheet">
+<style>
+  @font-face{
+    font-family:"DaemonChesilin";
+    src:url("DaemonChesilin.otf") format("opentype");
+    font-display:swap;
+  }
+  *{box-sizing:border-box;}
+  html,body{height:100%;margin:0;}
+  body{
+    background:radial-gradient(60% 60% at 50% 46%, #10101e 0%, #07070e 55%, #040407 100%);
+    color:#e9e9f2; font-family:"DaemonChesilin","Noto Sans KR",system-ui,sans-serif;
+    display:flex; align-items:center; justify-content:center;
+    min-height:100%; overflow:hidden;
+  }
+  svg{ width:min(94vw,780px); height:min(94vw,780px); display:block; }
+  .mono{ font-family:"DaemonChesilin","Noto Sans KR",monospace; }
+  .hdr{ font-family:"ZCOOL XiaoWei","DaemonChesilin",serif; }
+  .ring{ transform-origin:380px 380px; animation:spin 9s linear infinite; }
+  .textring{ transform-origin:380px 380px; animation:spin2 34s linear infinite; }
+  @keyframes spin{ to{ transform:rotate(360deg);} }
+  @keyframes spin2{ to{ transform:rotate(-360deg);} }
+  .caption{ position:fixed; left:0; right:0; bottom:14px; text-align:center;
+    color:#6b6b82; font-family:system-ui,sans-serif; font-size:12px; letter-spacing:1px; }
+</style>
+</head>
+<body>
+  <svg viewBox="0 0 760 760" aria-label="LingOS boot screen preview">
+    <defs>
+      <clipPath id="core"><circle cx="380" cy="380" r="150"/></clipPath>
+      <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="#1a1a30"/>
+        <stop offset="78%" stop-color="#0b0b16"/>
+        <stop offset="100%" stop-color="#0b0b16" stop-opacity="0"/>
+      </radialGradient>
+      <filter id="soft"><feGaussianBlur stdDeviation="0.4"/></filter>
+      <pattern id="hatch" width="9" height="9" patternUnits="userSpaceOnUse">
+        <path d="M-2,2 L2,-2 M0,9 L9,0 M7,11 L11,7" stroke="#3a3a60" stroke-width="1"/>
+        <path d="M-2,7 L2,11 M0,0 L9,9 M7,-2 L11,2" stroke="#2a2a4a" stroke-width="1"/>
+      </pattern>
+      <!-- full-circle path for the status text ring -->
+      <path id="ringPath" d="M 144,380 a 236,236 0 1,1 472,0 a 236,236 0 1,1 -472,0" fill="none"/>
+    </defs>
+
+    <!-- decorative cryptography graphics in the corners -->
+    <g font-family="DaemonChesilin, monospace" font-size="12.5" letter-spacing="1">
+      <text x="14" y="26" fill="#ff7a18">X25519 · CHACHA20</text>
+      <text x="14" y="44" class="hx" fill="#6f6f92"></text>
+      <text x="14" y="60" class="hx" fill="#55556f"></text>
+      <text x="14" y="76" class="hx" fill="#44445c"></text>
+
+      <text x="746" y="26" text-anchor="end" fill="#2fd16a">ML-KEM-768  OK</text>
+      <text x="746" y="44" text-anchor="end" fill="#2aa85a">ML-DSA-65  OK</text>
+      <text x="746" y="60" text-anchor="end" class="hx" fill="#55556f"></text>
+      <text x="746" y="76" text-anchor="end" class="hx" fill="#44445c"></text>
+
+      <text x="14" y="698" class="hx" fill="#44445c"></text>
+      <text x="14" y="714" class="hx" fill="#55556f"></text>
+      <text x="14" y="732" fill="#1f8bff">fingerprint</text>
+      <text x="14" y="748" class="fp" fill="#6f6f92"></text>
+
+      <text x="746" y="698" text-anchor="end" class="bin" fill="#44445c"></text>
+      <text x="746" y="714" text-anchor="end" class="hx" fill="#55556f"></text>
+      <text x="746" y="732" text-anchor="end" fill="#b24bff">BLAKE3 · SHA256</text>
+      <text x="746" y="748" text-anchor="end" class="hx" fill="#6f6f92"></text>
+    </g>
+
+    <!-- ROYGBIV loading header -->
+    <text id="hdr" class="hdr" x="380" y="60" text-anchor="middle" font-size="32" letter-spacing="3" xml:space="preserve"></text>
+
+    <circle cx="380" cy="380" r="168" fill="url(#glow)"/>
+
+    <!-- secondary ring of DaemonChesilin status text, slowly counter-rotating -->
+    <g class="textring">
+      <text font-size="20" fill="#c9c9e4" letter-spacing="2.5">
+        <textPath href="#ringPath" id="statusPath" startOffset="0">LOADING</textPath>
+      </text>
+    </g>
+
+    <!-- spinning ROYGBIV ring -->
+    <g class="ring" id="ring" filter="url(#soft)"></g>
+    <circle cx="380" cy="380" r="150" fill="none" stroke="#23233a" stroke-width="1.5"/>
+
+    <!-- center loading text + cycling boot data, clipped inside the circle -->
+    <g clip-path="url(#core)">
+      <rect x="230" y="230" width="300" height="300" fill="#0a0a14"/>
+      <text id="dataPct" class="mono" x="380" y="322" text-anchor="middle" font-size="13" fill="#b7b7d6" letter-spacing="2">0%</text>
+      <text id="lblEn"   class="mono" x="380" y="352" text-anchor="middle" font-size="20" fill="#ffffff">Loading Filesystem</text>
+      <text id="dataHero" class="mono" x="380" y="392" text-anchor="middle" font-size="27" fill="#f2f2fb">mounting lingfs</text>
+      <text id="dataSub1" class="mono" x="380" y="424" text-anchor="middle" font-size="15" fill="#8f8fb0">/dev/mmcblk0p2</text>
+      <text id="dataSub2" class="mono" x="380" y="446" text-anchor="middle" font-size="12" fill="#5f5f7e" opacity=".8">LINGFS_BASE 32768</text>
+    </g>
+
+    <text class="mono" x="380" y="726" text-anchor="middle" font-size="18" fill="#53536e" letter-spacing="8">LINGOS</text>
+  </svg>
+  <div class="caption">preview — animated SVG · DaemonChesilin · ROYGBIV ring + rotating status text ring, data cycles inside</div>
+
+<script>
+const NS="http://www.w3.org/2000/svg";
+const ROYGBIV=["#ff2d3b","#ff7a18","#ffc400","#2fd16a","#1f8bff","#4b4bff","#b24bff"];
+const cx=380, cy=380, R=192, r=158, GAP=1.6, N=ROYGBIV.length;
+const pt=(rad,deg)=>{const a=(deg-90)*Math.PI/180;return [cx+rad*Math.cos(a), cy+rad*Math.sin(a)];};
+function seg(a0,a1,col){
+  const [x0,y0]=pt(R,a0),[x1,y1]=pt(R,a1),[x2,y2]=pt(r,a1),[x3,y3]=pt(r,a0);
+  const large=(a1-a0)%360>180?1:0;
+  const p=document.createElementNS(NS,"path");
+  p.setAttribute("d",`M${x0},${y0} A${R},${R} 0 ${large} 1 ${x1},${y1} L${x2},${y2} A${r},${r} 0 ${large} 0 ${x3},${y3} Z`);
+  p.setAttribute("fill",col);
+  return p;
+}
+const ring=document.getElementById("ring");
+for(let i=0;i<N;i++){ ring.appendChild(seg(i*360/N+GAP,(i+1)*360/N-GAP,ROYGBIV[i])); }
+
+const STAGES=[
+ {en:"Loading Filesystem", ko:"파일 시스템 로딩",
+  data:[["mounting lingfs","/dev/mmcblk0p2","LINGFS_BASE 32768"],["objects 1482","home/ling","restore locale"],["fsck: clean","media/card","ready"]]},
+ {en:"Loading Drivers", ko:"드라이버 로딩",
+  data:[["xhci @ RP1 0x1C","usb keyboard","hub reset"],["dwc3 host","dma 1:1","ok"],["rp1_eth GEM","fbcon 1080p","RGB565"]]},
+ {en:"Loading Network", ko:"네트워크 로딩",
+  data:[["cyw43455 sdio2","ALP clock","rev d04170"],["wifi join","LingCountry","wpa2"],["dhcp lease","192.168.0.42","sntp ok"]]},
+ {en:"Loading Graphics", ko:"그래픽 로딩",
+  data:[["dispi 1920x1080","60 Hz","dpi"],["g3d renderer","tm_* meshes","ok"],["wallpaper","svg to bmp","compositor"]]},
+ {en:"Loading Audio", ko:"오디오 로딩",
+  data:[["hda codec","line-out","48000"],["mixer","stereo","lingdaw"],["instruments","tone test","ok"]]},
+ {en:"Starting Services", ko:"서비스 시작",
+  data:[["sshd","port 22","up"],["wallet node","mainnet","sync"],["messenger","LWP-1","desktop"]]},
+];
+const $=id=>document.getElementById(id);
+let si=0, di=0, pct=0;
+
+function setHeader(stage){
+  const hdr=$("hdr");
+  while(hdr.firstChild) hdr.removeChild(hdr.firstChild);
+  let ci=0;
+  for(const ch of ("Loading... "+stage)){
+    const t=document.createElementNS(NS,"tspan");
+    t.textContent=ch;
+    if(ch!==" "){ t.setAttribute("fill",ROYGBIV[ci%ROYGBIV.length]); ci++; }
+    hdr.appendChild(t);
+  }
+}
+function setStage(s){
+  $("lblEn").textContent=s.en;
+  setHeader(s.en.replace(/^Loading |^Starting /,""));
+  const unit=(s.en.toUpperCase()+"  ◆  "+s.ko+"  ◆  ");
+  $("statusPath").textContent=unit.repeat(5);  // fills the ring; it rotates
+}
+function tickData(){
+  const s=STAGES[si]; const d=s.data[di%s.data.length];
+  $("dataHero").textContent=d[0];
+  $("dataSub1").textContent=d[1];
+  $("dataSub2").textContent=d[2];
+  di++;
+  pct=Math.min(100,pct+Math.floor(Math.random()*4)+1);
+  $("dataPct").textContent=pct+"%";
+}
+function nextStage(){ si=(si+1)%STAGES.length; di=0; if(si===0) pct=0; setStage(STAGES[si]); }
+setStage(STAGES[0]);
+setInterval(tickData,150);
+setInterval(nextStage,2200);
+
+// ── decorative cryptography in the corners: live hex / binary / fingerprints ──
+const hx2=n=>("0"+n.toString(16)).slice(-2);
+const randHex=n=>Array.from({length:n},()=>hx2(Math.floor(Math.random()*256))).join(" ");
+const randFp=()=>Array.from({length:6},()=>hx2(Math.floor(Math.random()*256))).join(":");
+const randBin=()=>Array.from({length:16},(_,i)=>(Math.random()<0.5?"0":"1")+(i===7?" ":"")).join("");
+function tickCrypto(){
+  document.querySelectorAll(".hx").forEach(e=>e.textContent=randHex(7));
+  document.querySelectorAll(".fp").forEach(e=>e.textContent=randFp());
+  document.querySelectorAll(".bin").forEach(e=>e.textContent=randBin());
+}
+tickCrypto();
+setInterval(tickCrypto,240);
+</script>
+</body>
+</html>

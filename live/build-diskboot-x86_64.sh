@@ -53,7 +53,9 @@ ELF_INFO=$(python3 "$BOOT_DIR/elf_info.py" "$KERNEL_ELF")
 ENTRY=$(echo "$ELF_INFO" | grep '^entry=' | cut -d= -f2)
 MEM_END=$(echo "$ELF_INFO" | grep '^mem_end=' | cut -d= -f2)
 
-LINK_BASE=0x100000
+# the linker script's load address (16 MiB since the UEFI loader; 1 MiB before)
+LINK_BASE=$(echo "$ELF_INFO" | grep '^load_base=' | cut -d= -f2)
+LINK_BASE=${LINK_BASE:-0x100000}
 MEM_SIZE=$((MEM_END - LINK_BASE))
 BSS_EXTRA=$((MEM_SIZE - FLAT_SIZE))
 if [ "$BSS_EXTRA" -lt 0 ]; then
@@ -67,7 +69,7 @@ FILE_SIZE_SECTORS=$(( (FLAT_SIZE + 511) / 512 ))
 # two overlap on disk and installs corrupt each other's data (this once wiped
 # user accounts). Keep this value in sync with objects.rs::LINGFS_BASE_LBA.
 KERNEL_START_LBA=18
-LINGFS_BASE_LBA=32768
+LINGFS_BASE_LBA=262144
 KERNEL_END_LBA=$(( KERNEL_START_LBA + FILE_SIZE_SECTORS ))
 if [ "$KERNEL_END_LBA" -ge "$LINGFS_BASE_LBA" ]; then
     echo "error: kernel image ends at LBA $KERNEL_END_LBA but lingfs starts at $LINGFS_BASE_LBA -- they OVERLAP." >&2
@@ -78,7 +80,7 @@ fi
 echo "    entry=$ENTRY  flat_size=$FLAT_SIZE  mem_end=$MEM_END  bss_extra=$BSS_EXTRA  sectors=$FILE_SIZE_SECTORS  (kernel LBA 18..$KERNEL_END_LBA, lingfs @ $LINGFS_BASE_LBA)"
 
 echo "==> building header sector"
-python3 "$BOOT_DIR/pack_header.py" "$FILE_SIZE_SECTORS" "$ENTRY" "$BSS_EXTRA" "$WORK_DIR/header.bin"
+python3 "$BOOT_DIR/pack_header.py" "$FILE_SIZE_SECTORS" "$ENTRY" "$BSS_EXTRA" "$WORK_DIR/header.bin" "$LINK_BASE"
 
 echo "==> padding kernel image to a sector boundary"
 PADDED_SIZE=$((FILE_SIZE_SECTORS * 512))

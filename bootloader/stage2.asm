@@ -32,10 +32,16 @@ HEADER_LBA       equ 17
 KERNEL_START_LBA equ 18
 CHUNK_SECTORS    equ 64      ; 32KiB/read -- stays within one 64KiB real-mode segment
 STAGING_SEG      equ 0x1000  ; linear 0x10000: contiguous low-memory staging area
-KERNEL_LINK_BASE equ 0x100000 ; must match KERNEL_LINKER_SCRIPT's `. = 1M;`
+KERNEL_LINK_BASE equ 0x100000 ; default load address for headers without one
+                              ; (the header's offset 20 carries the real one)
 LFB_INFO_ADDR    equ 0x6000   ; VBE handoff block (keep in sync with
                               ; framebuffer.rs's disk-boot fallback)
 LFB_INFO_MAGIC   equ 0x4942464C ; "LFBI" little-endian
+E820_INFO_ADDR   equ 0x5000   ; BIOS memory-map handoff (keep in sync with
+                              ; meminfo.rs's disk-boot path): magic, count,
+                              ; then `count` raw 24-byte E820 entries
+E820_INFO_MAGIC  equ 0x30323845 ; "E820" little-endian
+E820_MAX         equ 64
 CODE_SEL         equ 0x08
 DATA_SEL         equ 0x10
 KERNEL_HEADER_MAGIC equ 0x474E4B4C ; keep in sync with pack_header.py's MAGIC
@@ -81,6 +87,11 @@ start:
     mov ds, bx
     mov es, bx
     sti
+
+    ; --- BIOS memory map (INT 15h E820) for the kernel: without Multiboot2
+    ; info it otherwise only knows a conservative fixed range, too small once
+    ; the desktop bundles big apps. ---
+    call read_e820
 
     ; --- Read the on-disk kernel header (1 sector, fixed LBA) FIRST, so
     ; the display-mode preference byte (offset 16) is available before the
@@ -137,12 +148,19 @@ start:
     mov [kernel_entry], eax
     mov eax, [header_buf + 12]  ; bss_extra_bytes
     mov [bss_extra], eax
+    mov eax, [header_buf + 20]  ; load_base (0 in headers written before it existed)
+    test eax, eax
+    jnz .have_base
+    mov eax, KERNEL_LINK_BASE
+.have_base:
+    mov [load_base], eax
 
     ; --- Load the kernel: bounce each 32KiB chunk through the fixed low
     ; staging buffer, then unreal-copy it straight up to its 1MiB link
     ; address. The destination cursor is 32-bit; the kernel image can now
     ; be as large as RAM, not as large as low memory.
-    mov dword [cur_dest], KERNEL_LINK_BASE
+    mov eax, [load_base]
+    mov [cur_dest], eax
     mov dword [cur_lba], KERNEL_START_LBA
     mov word [chunk_seg], STAGING_SEG
 
@@ -272,12 +290,47 @@ total_sectors: dd 0
 remaining_sectors: dd 0
 kernel_entry: dd 0
 bss_extra: dd 0
+load_base: dd 0
 cur_dest: dd 0
 cur_lba: dd 0
 vbe_try_mode: dw 0
 
 align 4
 header_buf: times 512 db 0
+
+; Collect the E820 map into E820_INFO_ADDR. The magic is written last, and
+; only if at least one entry came back, so a BIOS without E820 leaves the
+; kernel on its fallback range. Real mode, ds=es=0. Preserves every register
+; (EDX must carry "SMAP" for the call, but DL is the boot drive the disk
+; reads after this depend on).
+read_e820:
+    pushad
+    mov dword [E820_INFO_ADDR], 0
+    mov dword [E820_INFO_ADDR + 4], 0
+    mov di, E820_INFO_ADDR + 8
+    xor ebx, ebx
+.next:
+    mov eax, 0xE820
+    mov edx, 0x534D4150         ; "SMAP"
+    mov ecx, 24
+    mov dword [es:di + 20], 1   ; ACPI 3.0 "valid" bit, for 20-byte BIOSes
+    int 0x15
+    jc .done
+    cmp eax, 0x534D4150
+    jne .done
+    inc dword [E820_INFO_ADDR + 4]
+    add di, 24
+    cmp dword [E820_INFO_ADDR + 4], E820_MAX
+    jae .done
+    test ebx, ebx
+    jnz .next
+.done:
+    cmp dword [E820_INFO_ADDR + 4], 0
+    je .ret
+    mov dword [E820_INFO_ADDR], E820_INFO_MAGIC
+.ret:
+    popad
+    ret
 align 4
 vbe_mode_buf: times 256 db 0
 
@@ -447,7 +500,7 @@ pm_entry:
     ; The kernel is already at its link address (the load loop unreal-
     ; copied each chunk as it was read) -- only .bss remains: zero-fill
     ; right after the file content.
-    mov edi, KERNEL_LINK_BASE
+    mov edi, [load_base]
     mov eax, [total_sectors]
     shl eax, 9              ; sectors -> bytes
     add edi, eax

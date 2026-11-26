@@ -1,0 +1,111 @@
+# events.lcal -- a sample LingCal calendar (Projects/LingCal/events.lcal).
+# LingCal writes this file when you edit in the app; it is also fine to edit
+# by hand (open it from the sidebar's Files tab). One block per event:
+#   event "Title" / task "Title"
+#       calendar Work
+#       start 2026-11-09 09:30      end 10:00      (or: date 2026-11-14 for all day)
+#       repeat weekly on mon-fri    (daily / weekly on .. / monthly on day 14 /
+#                                    monthly on 2nd tue / yearly, every N,
+#                                    until 2027-06-30 or count 10)
+#       skip 2026-11-12             (one occurrence left out)
+#       remind 10m sound            (as many as you like: remind 1h, remind 1d)
+#       location "..."   note "..."
+# Reminders pop up on the desktop, with LingCal open or closed.
+
+calendar "Personal" red
+calendar "Work" navy
+calendar "Health" green
+calendar "Tasks" olive
+calendar "Holidays (KR)" orange
+
+event "Standup"
+    id 1
+    calendar "Work"
+    start 2026-11-09 09:30
+    end 10:00
+    repeat weekly on mon-fri
+    remind 10m sound
+    location "Messenger"
+
+event "Ling Wallet sync call"
+    id 2
+    calendar "Work"
+    start 2026-11-09 13:00
+    end 14:30
+    remind 10m sound
+    note "Messenger, 3 people"
+
+event "Gym"
+    id 3
+    calendar "Health"
+    start 2026-11-10 18:00
+    end 19:00
+    repeat weekly on tue,thu
+    remind 30m
+
+event "LingOS build review"
+    id 4
+    calendar "Work"
+    start 2026-11-11 14:00
+    end 15:30
+    repeat weekly on wed,sat count 6
+    remind 10m sound
+    note "run kernel tests first"
+
+task "Pay invoices"
+    id 5
+    calendar "Tasks"
+    due 2026-11-11 17:30
+    remind 1h
+    done no
+
+event "Dentist"
+    id 6
+    calendar "Personal"
+    start 2026-11-12 11:00
+    end 12:00
+    remind 30m sound
+    location "Gangnam"
+    note "leave 10:30"
+
+event "LingStationX mix session"
+    id 7
+    calendar "Work"
+    start 2026-11-13 15:00
+    end 17:00
+    note "Anthem of Ling Country"
+
+event "Mom's birthday"
+    id 8
+    calendar "Personal"
+    date 2026-11-14
+    repeat yearly
+    remind 1d
+
+event "Dinner with family"
+    id 9
+    calendar "Personal"
+    start 2026-11-14 19:00
+    end 20:30
+    remind 30m sound
+
+event "Plan next week"
+    id 10
+    calendar "Tasks"
+    start 2026-11-15 10:00
+    end 12:00
+    repeat weekly on sun
+    note "task list"
+
+event "Board meeting"
+    id 11
+    calendar "Work"
+    start 2026-11-10 16:00
+    end 17:00
+    repeat monthly on 2nd tue
+    remind 1h
+
+event "Seollal"
+    id 12
+    calendar "Holidays (KR)"
+    date 2027-02-06 to 2027-02-08

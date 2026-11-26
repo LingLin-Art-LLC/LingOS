@@ -1,0 +1,692 @@
+# ============================================================
+# Specs for LingOS -- what is inside this PC (CPU-Z / HWiNFO style).
+#   left   a tree of categories: System, CPU, Motherboard, BIOS, Memory,
+#          Graphics, Storage, Audio, Network, USB, PCI, ACPI
+#   right  the selected node's properties, name / value, scrolling
+#   top    Refresh, Copy (the selected node), Export (the whole report
+#          as a text file in Documents)
+# The facts come from the kernel (drivers/hwinfo.rs) through os_hwinfo():
+#   "#Category/Sub"   a tree node
+#   "name<TAB>value"  a property of the node above
+# Keys: Up / Down move, Left / Right fold, Enter toggles, PgUp / PgDn
+# scroll the properties, F5 refreshes, Ctrl+C copies, Ctrl+S exports,
+# Esc quits.
+# ============================================================
+
+bind C_BG = 1776411.0
+bind C_DEEP = 657930.0
+bind C_SIDE = 1447706.0
+bind C_LINE = 3947580.0
+bind C_SOFT = 2763826.0
+bind C_TEXT = 13488344.0
+bind C_DIM = 9211032.0
+bind C_STRONG = 16119285.0
+bind C_BTN = 3947580.0
+bind C_BTN_HOV = 4868682.0
+bind C_ZEBRA = 1973790.0
+bind C_SEL = 23680.0
+bind C_SEL_HI = 753584.0
+bind C_ORANGE = 16225310.0
+bind C_RED = 15551031.0
+bind C_GREEN = 4573296.0
+bind C_BLUE = 3910379.0
+bind C_YELLOW = 16242758.0
+
+# the desktop draws its window strip (title, Esc hint, buttons) over the top of an app's surface
+bind TOP_Y = 30.0
+bind BAR_H = 48.0
+bind STATUS_H = 28.0
+bind TREE_ROW = 26.0
+bind PROP_LINE = 19.0
+bind PROP_PAD = 7.0
+bind FS = 14.0
+
+# one colour per top-level category (the dot in front of it)
+bind CAT_NAMES = ["System", "CPU", "Motherboard", "BIOS", "Memory", "Graphics", "Storage", "Audio", "Network", "USB", "PCI", "ACPI"]
+bind CAT_COLORS = [3910379.0, 16225310.0, 4573296.0, 10066329.0, 16242758.0, 11039812.0, 6714759.0, 14715210.0, 3054730.0, 5151634.0, 8015824.0, 9211032.0]
+
+# ---------- small helpers ----------
+fn choose(c, a, b) {
+    if c { return a }
+    return b
+}
+
+fn clampf(x, lo, hi) {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+
+# strings compare numerically in compiled Ling: test equality by length + position
+fn same(a, b) {
+    if str_len(a) != str_len(b) { return false }
+    if str_len(a) < 0.5 { return true }
+    return str_find(a, b) == 0.0
+}
+
+fn inside(mx, my, x, y, bw, bh) {
+    return mx >= x && my >= y && mx < x + bw && my < y + bh
+}
+
+fn clicked(x, y, bw, bh) {
+    return st_get("click", 0.0) > 0.5 && inside(st_get("mx", 0.0), st_get("my", 0.0), x, y, bw, bh)
+}
+
+fn hovered(x, y, bw, bh) {
+    return inside(st_get("mx", 0.0), st_get("my", 0.0), x, y, bw, bh)
+}
+
+fn font() { return st_get("font", 0.0) }
+
+fn txt(x, y, size, color, s) {
+    px_text(font(), x, y, size, color, s)
+}
+
+fn txt_w(size, s) {
+    return font_width(font(), size, s)
+}
+
+fn fit(size, maxw, s) {
+    return px_fit(font(), size, maxw, s)
+}
+
+fn tab_char() {
+    bind t = st_get("tab_char", "")
+    if str_len(t) < 0.5 {
+        bind t = url_decode("%09")
+        st_set("tab_char", t)
+    }
+    return t
+}
+
+# ---------- widgets ----------
+fn button(x, y, bw, bh, label, accent) {
+    bind hov = hovered(x, y, bw, bh)
+    bind bg = C_BTN
+    if hov { bind bg = C_BTN_HOV }
+    if accent > 0.5 {
+        bind bg = C_ORANGE
+        if hov { bind bg = 16759871.0 }
+    }
+    px_rrect(x, y, bw, bh, 5.0, bg)
+    bind fg = C_TEXT
+    if accent > 0.5 { bind fg = C_DEEP }
+    bind tw = txt_w(14.0, label)
+    txt(x + (bw - tw) / 2.0, y + (bh - 17.0) / 2.0, 14.0, fg, label)
+    return clicked(x, y, bw, bh)
+}
+
+# a small triangle: pointing right (folded) or down (open)
+fn fold_mark(x, cy, open, color) {
+    bind k = 0.0
+    if open {
+        while k < 5.0 {
+            px_hline(x + k, cy - 2.0 + k, 9.0 - 2.0 * k, color)
+            bind k = k + 1.0
+        }
+    } else {
+        while k < 5.0 {
+            px_vline(x + 2.0 + k, cy - 4.0 + k, 9.0 - 2.0 * k, color)
+            bind k = k + 1.0
+        }
+    }
+}
+
+# ---------- the report ----------
+# Parallel lists, rebuilt by load(): nodes (path, depth, name, first row)
+# and rows (name, value). A node's rows run from its first row to the next
+# node's first row; parents a path implies are added (with no rows).
+fn node_count() { return len(st_get("n_path", [])) }
+fn node_path(i) { return list_get(st_get("n_path", []), i) }
+fn node_depth(i) { return list_get(st_get("n_depth", []), i) }
+fn node_name(i) { return list_get(st_get("n_name", []), i) }
+fn node_r0(i) { return list_get(st_get("n_r0", []), i) }
+fn node_r1(i) {
+    if i + 1.0 < node_count() { return list_get(st_get("n_r0", []), i + 1.0) }
+    return len(st_get("r_key", []))
+}
+fn has_kids(i) {
+    return i + 1.0 < node_count() && node_depth(i + 1.0) > node_depth(i)
+}
+
+fn idx_key(path) {
+    return "ix" + num_str(st_get("gen", 0.0)) + "/" + path
+}
+
+fn find_node(path) {
+    return st_get(idx_key(path), 0.0) - 1.0
+}
+
+fn is_open(i) {
+    return st_get("open/" + node_path(i), 0.0) > 0.5
+}
+
+fn set_open(i, v) {
+    st_set("open/" + node_path(i), choose(v, 1.0, 0.0))
+    st_set("vis_dirty", 1.0)
+}
+
+fn load() {
+    bind rep = os_hwinfo()
+    st_set("report", rep)
+    st_set("gen", st_get("gen", 0.0) + 1.0)
+    bind tab = tab_char()
+    bind lines = str_split(rep, "\n")
+    bind paths = []
+    bind depths = []
+    bind names = []
+    bind r0 = []
+    bind keys = []
+    bind vals = []
+    bind i = 0.0
+    while i < len(lines) {
+        bind ln = list_get(lines, i)
+        bind n = str_len(ln)
+        if n > 0.5 {
+            if same(str_slice(ln, 0.0, 1.0), "#") {
+                bind p = str_slice(ln, 1.0, n - 1.0)
+                bind parts = str_split(p, "/")
+                bind acc = ""
+                bind k = 0.0
+                while k < len(parts) {
+                    if k > 0.5 { bind acc = acc + "/" }
+                    bind acc = acc + list_get(parts, k)
+                    if st_get(idx_key(acc), 0.0) < 0.5 {
+                        bind paths = list_push(paths, acc)
+                        bind depths = list_push(depths, k)
+                        bind names = list_push(names, list_get(parts, k))
+                        bind r0 = list_push(r0, len(keys))
+                        st_set(idx_key(acc), len(paths))
+                    }
+                    bind k = k + 1.0
+                }
+            } else {
+                bind t = str_find(ln, tab)
+                if t > 0.0 {
+                    bind keys = list_push(keys, str_slice(ln, 0.0, t))
+                    bind vals = list_push(vals, str_slice(ln, t + 1.0, n - t - 1.0))
+                }
+            }
+        }
+        bind i = i + 1.0
+    }
+    st_set("n_path", paths)
+    st_set("n_depth", depths)
+    st_set("n_name", names)
+    st_set("n_r0", r0)
+    st_set("r_key", keys)
+    st_set("r_val", vals)
+    # keep the selection on the same node when it still exists
+    bind sel = find_node(st_get("sel_path", "System"))
+    if sel < 0.0 { bind sel = 0.0 }
+    st_set("sel", sel)
+    st_set("sel_path", node_path(sel))
+    st_set("vis_dirty", 1.0)
+    st_set("lay_key", "")
+    st_set("loaded_at", os_info("time"))
+}
+
+# the value of row `key` of node `path` ("" if none)
+fn value_of(path, key) {
+    bind i = find_node(path)
+    if i < 0.0 { return "" }
+    bind r = node_r0(i)
+    bind r1 = node_r1(i)
+    bind keys = st_get("r_key", [])
+    while r < r1 {
+        if same(list_get(keys, r), key) { return list_get(st_get("r_val", []), r) }
+        bind r = r + 1.0
+    }
+    return ""
+}
+
+# the nodes shown in the tree (every ancestor open), as node indices
+fn visible() {
+    if st_get("vis_dirty", 1.0) < 0.5 { return st_get("vis", []) }
+    bind out = []
+    bind hide_below = 1000.0
+    bind i = 0.0
+    bind n = node_count()
+    while i < n {
+        bind d = node_depth(i)
+        if d <= hide_below { bind hide_below = 1000.0 }
+        if d < hide_below {
+            bind out = list_push(out, i)
+            if has_kids(i) && !is_open(i) { bind hide_below = d }
+        }
+        bind i = i + 1.0
+    }
+    st_set("vis", out)
+    st_set("vis_dirty", 0.0)
+    return out
+}
+
+fn select_node(i) {
+    st_set("sel", i)
+    st_set("sel_path", node_path(i))
+    st_set("pscroll", 0.0)
+    st_set("prow", 0.0 - 1.0)
+    st_set("ensure_sel", 1.0)
+}
+
+fn cat_color(name) {
+    bind k = 0.0
+    while k < len(CAT_NAMES) {
+        if same(list_get(CAT_NAMES, k), name) { return list_get(CAT_COLORS, k) }
+        bind k = k + 1.0
+    }
+    return C_DIM
+}
+
+fn top_name(path) {
+    bind s = str_find(path, "/")
+    if s < 0.0 { return path }
+    return str_slice(path, 0.0, s)
+}
+
+# ---------- the text of a node (Copy) ----------
+fn node_text(i) {
+    bind out = str_replace(node_path(i), "/", " > ") + "\n"
+    bind r = node_r0(i)
+    bind r1 = node_r1(i)
+    bind keys = st_get("r_key", [])
+    bind vals = st_get("r_val", [])
+    while r < r1 {
+        bind k = list_get(keys, r)
+        bind pad = "  "
+        bind w = str_len(k)
+        while w < 30.0 {
+            bind pad = pad + " "
+            bind w = w + 1.0
+        }
+        bind out = out + "  " + k + pad + list_get(vals, r) + "\n"
+        bind r = r + 1.0
+    }
+    # and the sub-nodes' names, so a category copies as a table of contents
+    bind j = i + 1.0
+    bind d = node_depth(i)
+    while j < node_count() && node_depth(j) > d {
+        if node_r1(j) > node_r0(j) && node_depth(j) == d + 1.0 { bind out = out + "  > " + node_name(j) + "\n" }
+        bind j = j + 1.0
+    }
+    return out
+}
+
+fn copy_selected() {
+    bind sel = st_get("sel", 0.0)
+    bind pr = st_get("prow", 0.0 - 1.0)
+    if pr >= 0.0 {
+        bind line = list_get(st_get("r_key", []), pr) + ": " + list_get(st_get("r_val", []), pr)
+        clipboard_set(line)
+        st_set("note", "copied: " + line)
+        st_set("note_col", C_GREEN)
+        return 0.0
+    }
+    clipboard_set(node_text(sel))
+    st_set("note", "copied " + str_replace(node_path(sel), "/", " > ") + " to the clipboard")
+    st_set("note_col", C_GREEN)
+    return 0.0
+}
+
+# ---------- Export ----------
+# "2026-11-14 04:12:33" -> "2026-11-14-0412"
+fn stamp() {
+    bind t = os_info("time")
+    if str_len(t) < 16.0 { return "report" }
+    return str_slice(t, 0.0, 10.0) + "-" + str_slice(t, 11.0, 2.0) + str_slice(t, 14.0, 2.0)
+}
+
+fn export_report() {
+    bind dir = fs_home() + "/Documents"
+    fs_mkdir(dir)
+    bind path = dir + "/specs-" + stamp() + ".txt"
+    bind text = os_hwinfo_text()
+    if write_file(path, text) {
+        st_set("note", "exported " + num_str(floor(str_len(text) / 1024.0)) + " KB to " + path)
+        st_set("note_col", C_GREEN)
+        st_set("last_export", path)
+    } else {
+        st_set("note", "could not write " + path + " (no storage? sign in first)")
+        st_set("note_col", C_RED)
+    }
+    return 0.0
+}
+
+# ---------- the tree ----------
+fn draw_tree(x0, y0, tw, th) {
+    px_rect(x0, y0, tw, th, C_SIDE)
+    px_vline(x0 + tw, y0, th, C_LINE)
+    bind vis = visible()
+    bind n = len(vis)
+    bind sel = st_get("sel", 0.0)
+    bind total = n * TREE_ROW + 12.0
+    bind maxs = clampf(total - th, 0.0, 1000000.0)
+    bind scroll = st_get("tscroll", 0.0)
+    if hovered(x0, y0, tw, th) { bind scroll = scroll - mouse_scroll() * TREE_ROW * 3.0 }
+    # keep the selection in view after a keyboard move
+    if st_get("ensure_sel", 0.0) > 0.5 {
+        bind k = 0.0
+        while k < n {
+            if list_get(vis, k) == sel {
+                bind ry = k * TREE_ROW + 6.0
+                if ry < scroll { bind scroll = ry - 6.0 }
+                if ry + TREE_ROW > scroll + th { bind scroll = ry + TREE_ROW + 6.0 - th }
+            }
+            bind k = k + 1.0
+        }
+        st_set("ensure_sel", 0.0)
+    }
+    bind scroll = clampf(scroll, 0.0, maxs)
+    st_set("tscroll", scroll)
+    px_clip(x0, y0, tw, th)
+    bind kstart = clampf(floor(scroll / TREE_ROW) - 1.0, 0.0, n)
+    bind k = kstart
+    while k < n {
+        bind i = list_get(vis, k)
+        bind ry = y0 + 6.0 + k * TREE_ROW - scroll
+        if ry > y0 + th { bind k = n }
+        if ry <= y0 + th {
+            bind d = node_depth(i)
+            bind on = i == sel
+            if on {
+                px_rrect(x0 + 6.0, ry, tw - 12.0, TREE_ROW - 2.0, 5.0, C_SEL)
+            } else if hovered(x0 + 6.0, ry, tw - 12.0, TREE_ROW - 2.0) {
+                px_rrect(x0 + 6.0, ry, tw - 12.0, TREE_ROW - 2.0, 5.0, C_SOFT)
+            }
+            bind ix = x0 + 14.0 + d * 16.0
+            bind cy = ry + TREE_ROW / 2.0 - 1.0
+            bind kids = has_kids(i)
+            if kids { fold_mark(ix, cy, is_open(i), choose(on, C_STRONG, C_DIM)) }
+            bind tx = ix + 14.0
+            if d < 0.5 {
+                px_disc(tx + 4.0, cy, 4.0, cat_color(node_name(i)))
+                bind tx = tx + 14.0
+            }
+            bind size = choose(d < 0.5, 15.0, 14.0)
+            bind col = choose(on, C_STRONG, choose(d < 0.5, C_STRONG, C_TEXT))
+            txt(tx, ry + (TREE_ROW - size - 4.0) / 2.0, size, col, fit(size, x0 + tw - 12.0 - tx, node_name(i)))
+            if clicked(x0 + 6.0, ry, tw - 12.0, TREE_ROW - 2.0) {
+                # the triangle (or a click on the row already selected) folds / unfolds
+                if kids && (st_get("mx", 0.0) < tx || on) {
+                    set_open(i, !is_open(i))
+                }
+                select_node(i)
+            }
+        }
+        bind k = k + 1.0
+    }
+    px_unclip()
+    # a thin scroll bar when it does not all fit
+    if total > th {
+        bind bh = clampf(th * th / total, 24.0, th)
+        bind by = y0 + (th - bh) * scroll / maxs
+        px_rrect(x0 + tw - 6.0, by, 4.0, bh, 2.0, C_LINE)
+    }
+}
+
+# ---------- the properties ----------
+# word-wrap `s` into lines no wider than maxw
+fn wrap_lines(size, maxw, s) {
+    if txt_w(size, s) <= maxw { return [s] }
+    bind words = str_split(s, " ")
+    bind out = []
+    bind line = ""
+    bind i = 0.0
+    while i < len(words) {
+        bind wd = list_get(words, i)
+        bind cand = wd
+        if str_len(line) > 0.0 { bind cand = line + " " + wd }
+        if txt_w(size, cand) > maxw && str_len(line) > 0.0 {
+            bind out = list_push(out, line)
+            bind line = wd
+        } else {
+            bind line = cand
+        }
+        bind i = i + 1.0
+    }
+    if str_len(line) > 0.0 { bind out = list_push(out, line) }
+    # a single word longer than the column is cut, not lost
+    bind j = 0.0
+    bind cut = []
+    while j < len(out) {
+        bind cut = list_push(cut, fit(size, maxw, list_get(out, j)))
+        bind j = j + 1.0
+    }
+    return cut
+}
+
+# the wrapped value lines of every row of the selected node, for value width vw (cached)
+fn layout(sel, vw) {
+    bind key = num_str(st_get("gen", 0.0)) + ":" + num_str(sel) + ":" + num_str(floor(vw))
+    if same(st_get("lay_key", ""), key) { return st_get("lay", []) }
+    bind out = []
+    bind r = node_r0(sel)
+    bind r1 = node_r1(sel)
+    bind vals = st_get("r_val", [])
+    while r < r1 {
+        bind out = list_push(out, wrap_lines(FS, vw, list_get(vals, r)))
+        bind r = r + 1.0
+    }
+    st_set("lay", out)
+    st_set("lay_key", key)
+    return out
+}
+
+fn draw_props(x0, y0, pw, ph) {
+    px_rect(x0, y0, pw, ph, C_BG)
+    bind sel = st_get("sel", 0.0)
+    if node_count() < 0.5 {
+        txt(x0 + 24.0, y0 + 24.0, 16.0, C_DIM, "no report from the kernel")
+        return 0.0
+    }
+    # the node's title: its path, the last part strong
+    bind path = node_path(sel)
+    bind parts = str_split(path, "/")
+    bind tx = x0 + 22.0
+    bind k = 0.0
+    while k < len(parts) - 1.0 {
+        bind pt = list_get(parts, k) + "  >  "
+        txt(tx, y0 + 14.0, 15.0, C_DIM, pt)
+        bind tx = tx + txt_w(15.0, pt)
+        bind k = k + 1.0
+    }
+    px_disc(x0 + 12.0, y0 + 24.0, 4.0, cat_color(top_name(path)))
+    txt(tx, y0 + 12.0, 18.0, C_STRONG, fit(18.0, x0 + pw - tx - 16.0, node_name(sel)))
+    bind r0 = node_r0(sel)
+    bind r1 = node_r1(sel)
+    bind nrows = r1 - r0
+    bind hy = y0 + 46.0
+    bind kw = clampf(floor(pw * 0.34), 170.0, 340.0)
+    bind vx = x0 + 16.0 + kw + 14.0
+    bind vw = x0 + pw - 28.0 - vx
+    # column heads
+    px_rect(x0 + 10.0, hy, pw - 20.0, 26.0, C_DEEP)
+    txt(x0 + 22.0, hy + 5.0, 12.0, C_DIM, "PROPERTY")
+    txt(vx, hy + 5.0, 12.0, C_DIM, "VALUE")
+    px_vline(vx - 8.0, hy + 4.0, 18.0, C_LINE)
+    bind ty = hy + 28.0
+    bind th = y0 + ph - ty
+    if nrows < 0.5 {
+        # a category or group: its sub-nodes, clickable
+        txt(x0 + 22.0, ty + 14.0, 14.0, C_DIM, "This group has no properties of its own. Open one of these:")
+        bind d = node_depth(sel)
+        bind j = sel + 1.0
+        bind ly = ty + 44.0
+        while j < node_count() && node_depth(j) > d && ly < y0 + ph - 24.0 {
+            if node_depth(j) == d + 1.0 {
+                bind hov = hovered(x0 + 16.0, ly - 3.0, pw - 32.0, 24.0)
+                if hov { px_rrect(x0 + 16.0, ly - 3.0, pw - 32.0, 24.0, 5.0, C_SOFT) }
+                txt(x0 + 30.0, ly, 14.0, C_TEXT, fit(14.0, pw - 60.0, node_name(j)))
+                if clicked(x0 + 16.0, ly - 3.0, pw - 32.0, 24.0) {
+                    set_open(sel, true)
+                    select_node(j)
+                }
+                bind ly = ly + 26.0
+            }
+            bind j = j + 1.0
+        }
+        return 0.0
+    }
+    bind lay = layout(sel, vw)
+    # total height
+    bind total = 0.0
+    bind r = 0.0
+    while r < nrows {
+        bind total = total + len(list_get(lay, r)) * PROP_LINE + PROP_PAD
+        bind r = r + 1.0
+    }
+    bind maxs = clampf(total + 12.0 - th, 0.0, 10000000.0)
+    bind scroll = st_get("pscroll", 0.0)
+    if hovered(x0, ty, pw, th) { bind scroll = scroll - mouse_scroll() * PROP_LINE * 3.0 }
+    if key_pressed("pagedown") { bind scroll = scroll + th - 40.0 }
+    if key_pressed("pageup") { bind scroll = scroll - th + 40.0 }
+    bind scroll = clampf(scroll, 0.0, maxs)
+    st_set("pscroll", scroll)
+    px_clip(x0, ty, pw, th)
+    bind keys = st_get("r_key", [])
+    bind ry = ty + 4.0 - scroll
+    bind prow = st_get("prow", 0.0 - 1.0)
+    bind r = 0.0
+    while r < nrows {
+        bind lines = list_get(lay, r)
+        bind rh = len(lines) * PROP_LINE + PROP_PAD
+        if ry + rh >= ty && ry <= ty + th {
+            bind ridx = r0 + r
+            if ridx == prow {
+                px_rrect(x0 + 10.0, ry, pw - 20.0, rh, 4.0, C_SEL)
+            } else if hovered(x0 + 10.0, ry, pw - 20.0, rh) && st_get("my", 0.0) >= ty {
+                px_rect(x0 + 10.0, ry, pw - 20.0, rh, C_SOFT)
+            } else if r - floor(r / 2.0) * 2.0 > 0.5 {
+                px_rect(x0 + 10.0, ry, pw - 20.0, rh, C_ZEBRA)
+            }
+            txt(x0 + 22.0, ry + 3.0, FS, C_DIM, fit(FS, kw - 8.0, list_get(keys, ridx)))
+            bind li = 0.0
+            while li < len(lines) {
+                txt(vx, ry + 3.0 + li * PROP_LINE, FS, C_STRONG, list_get(lines, li))
+                bind li = li + 1.0
+            }
+            if clicked(x0 + 10.0, ry, pw - 20.0, rh) && st_get("my", 0.0) >= ty {
+                st_set("prow", choose(ridx == prow, 0.0 - 1.0, ridx))
+            }
+        }
+        bind ry = ry + rh
+        bind r = r + 1.0
+    }
+    px_unclip()
+    if total + 12.0 > th {
+        bind bh = clampf(th * th / (total + 12.0), 24.0, th)
+        bind by = ty + (th - bh) * scroll / maxs
+        px_rrect(x0 + pw - 8.0, by, 4.0, bh, 2.0, C_LINE)
+    }
+    return 0.0
+}
+
+# ---------- the keyboard ----------
+fn tree_keys() {
+    bind vis = visible()
+    bind n = len(vis)
+    if n < 0.5 { return 0.0 }
+    bind sel = st_get("sel", 0.0)
+    bind pos = 0.0
+    bind k = 0.0
+    while k < n {
+        if list_get(vis, k) == sel { bind pos = k }
+        bind k = k + 1.0
+    }
+    if key_pressed("down") && pos + 1.0 < n { select_node(list_get(vis, pos + 1.0)) }
+    if key_pressed("up") && pos > 0.5 { select_node(list_get(vis, pos - 1.0)) }
+    if key_pressed("home") { select_node(list_get(vis, 0.0)) }
+    if key_pressed("end") { select_node(list_get(vis, n - 1.0)) }
+    if key_pressed("right") {
+        if has_kids(sel) {
+            if is_open(sel) { select_node(sel + 1.0) } else { set_open(sel, true) }
+        }
+    }
+    if key_pressed("left") {
+        if has_kids(sel) && is_open(sel) {
+            set_open(sel, false)
+        } else if node_depth(sel) > 0.5 {
+            # up to the parent
+            bind j = sel - 1.0
+            while j >= 0.0 && node_depth(j) >= node_depth(sel) { bind j = j - 1.0 }
+            if j >= 0.0 { select_node(j) }
+        }
+    }
+    if key_pressed("enter") && has_kids(sel) { set_open(sel, !is_open(sel)) }
+    return 0.0
+}
+
+# ---------- main ----------
+bind main = do {
+    open_window(1400.0, 860.0, "Specs", 1.0)
+    st_set("font", font_load("assets/fonts/DaemonSans.ttf", 400.0))
+    st_set("sel_path", "System")
+    st_set("open/CPU", 1.0)
+    st_set("note", "")
+    load()
+    bind was_down = false
+    while window_is_open() {
+        bind ww = get_width()
+        bind hh = get_height()
+        bind down = mouse_down()
+        st_set("mx", mouse_x())
+        st_set("my", mouse_y())
+        st_set("click", choose(down && !was_down, 1.0, 0.0))
+        bind was_down = down
+
+        px_rect(0.0, 0.0, ww, hh, C_BG)
+        # the bar (below the desktop's window strip)
+        bind top = TOP_Y
+        px_rect(0.0, top, ww, BAR_H, C_DEEP)
+        px_hline(0.0, top + BAR_H, ww, C_LINE)
+        txt(18.0, top + 13.0, 20.0, C_ORANGE, "Specs")
+        txt(18.0 + txt_w(20.0, "Specs") + 12.0, top + 18.0, 13.0, C_DIM, "what is inside this PC")
+        bind bx = ww - 16.0
+        bind bx = bx - 150.0
+        if button(bx, top + 9.0, 150.0, 30.0, "Export to file", 1.0) || (key_down("ctrl") && key_pressed("s")) { export_report() }
+        bind bx = bx - 88.0
+        if button(bx, top + 9.0, 80.0, 30.0, "Copy", 0.0) || (key_down("ctrl") && key_pressed("c")) { copy_selected() }
+        bind bx = bx - 98.0
+        if button(bx, top + 9.0, 90.0, 30.0, "Refresh", 0.0) || key_pressed("f5") {
+            load()
+            st_set("note", "refreshed")
+            st_set("note_col", C_GREEN)
+        }
+        # the machine at a glance, between the title and the buttons
+        bind cpu = value_of("CPU", "Name")
+        bind ram = value_of("Memory", "Managed by LingOS")
+        bind glance = cpu
+        if str_len(ram) > 0.5 { bind glance = glance + "   |   " + ram + " RAM" }
+        bind gx = 300.0
+        bind gw = bx - 16.0 - gx
+        if gw > 120.0 {
+            px_rrect(gx, top + 11.0, gw, 26.0, 13.0, C_SIDE)
+            px_disc(gx + 14.0, top + 24.0, 4.0, C_BLUE)
+            txt(gx + 26.0, top + 15.0, 13.0, C_TEXT, fit(13.0, gw - 36.0, glance))
+        }
+
+        bind cy = top + BAR_H + 1.0
+        bind ch = hh - cy - STATUS_H
+        bind tw = clampf(floor(ww * 0.27), 240.0, 380.0)
+        draw_tree(0.0, cy, tw, ch)
+        draw_props(tw + 1.0, cy, ww - tw - 1.0, ch)
+        tree_keys()
+
+        # the status line
+        bind sy = hh - STATUS_H
+        px_rect(0.0, sy, ww, STATUS_H, C_DEEP)
+        px_hline(0.0, sy, ww, C_LINE)
+        bind info = num_str(node_count()) + " nodes, " + num_str(len(st_get("r_key", []))) + " properties, read " + st_get("loaded_at", "")
+        txt(14.0, sy + 6.0, 12.0, C_DIM, info)
+        bind note = st_get("note", "")
+        if str_len(note) > 0.5 {
+            bind nx = 14.0 + txt_w(12.0, info) + 24.0
+            txt(nx, sy + 6.0, 12.0, st_get("note_col", C_GREEN), fit(12.0, ww - nx - 14.0, note))
+        }
+
+        if key_pressed("escape") || (key_down("ctrl") && key_pressed("q")) {
+            close_window()
+        }
+        present()
+    }
+}
