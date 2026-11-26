@@ -56,7 +56,7 @@ run() { echo "== $1"; $SSH "$1" 2>&1 | tr -d '\r'; }
   run "wifi unblock Moon Palace 5G"
   run "wifi blocked"
 } | tee $OUT/cmds.txt
-# the window: opens scanned (cafe-open hidden); select row 0 (LingCountry) and block it with b
+# the window: opens scanned (cafe-open hidden); select row 0 (MyNetwork) and block it with b
 run "open wifi" >/dev/null; sleep 4; shot 1-list
 k b 1; shot 2-blocked-one
 k v 1; shot 3-blocked-view
@@ -71,8 +71,8 @@ grep -q "1 blocked network(s) hidden" $OUT/cmds.txt || { echo "FAIL scan does no
 sed -n '/== wifi join cafe-open/,/== wifi blocked/p' $OUT/cmds.txt | grep -q "is blocked" || { echo "FAIL join of a blocked network not refused"; fail=1; }
 sed -n '/== cat wifi-block.conf/,/== wifi block Moon/p' $OUT/cmds.txt | grep -q "^cafe-open" || { echo "FAIL block list not on disk"; fail=1; }
 grep -q "unblocked Moon Palace 5G" $OUT/cmds.txt || { echo "FAIL unblock (SSID with spaces)"; fail=1; }
-# after the window steps: b blocked LingCountry, u unblocked it again -> only cafe-open left
-tail -4 $OUT/cmds.txt | grep -q "LingCountry" && { echo "FAIL window unblock did not take"; fail=1; }
-grep -a -q "blocked LingCountry\|LingCountry" $W/serial.log || true
+# after the window steps: b blocked MyNetwork, u unblocked it again -> only cafe-open left
+tail -4 $OUT/cmds.txt | grep -q "MyNetwork" && { echo "FAIL window unblock did not take"; fail=1; }
+grep -a -q "blocked MyNetwork\|MyNetwork" $W/serial.log || true
 grep -a -i -E "panic|exception|page fault" $W/serial.log | head -3
 [ $fail = 0 ] && echo "PASS (look at the screenshots in $OUT)" || echo "SOME CHECKS FAILED"

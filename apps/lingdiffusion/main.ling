@@ -620,7 +620,7 @@ fn draw_settings(x0, y0, ww, hh) {
     txt(x, y, 16.0, C_STRONG, "GPU server")
     bind y = y + 26.0
     label(x, y, "ADDRESS (host:port, key@host:port with an access key; empty = look for one)")
-    field(x, y + 16.0, fw - 250.0, 30.0, "server", "e.g. 192.168.1.20:7860")
+    field(x, y + 16.0, fw - 250.0, 30.0, "server", "e.g. 192.0.2.10:7860")
     if button(x + fw - 242.0, y + 16.0, 110.0, 30.0, "Use + test", 0.0) {
         diffusion_set_server(st_get("server", ""))
         save_settings()
